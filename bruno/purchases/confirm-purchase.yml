@@ -1,0 +1,41 @@
+info:
+  name: Confirm purchase
+  type: http
+  seq: 1
+
+http:
+  method: POST
+  url: "{{baseUrl}}/v1/purchases"
+  headers:
+    - name: Content-Type
+      value: application/json
+    - name: Idempotency-Key
+      value: purchase-{{$guid}}
+  body:
+    type: json
+    data: |-
+      {
+        "reservation_id": "{{reservationId}}"
+      }
+  auth:
+    type: bearer
+    token: "{{accessToken}}"
+
+runtime:
+  variables:
+    - name: accessToken
+      value: eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxNzhhMjM4Ny1jN2VlLTQwZDktYjM2NC0xZDkyMDg5NTkxYzgiLCJpYXQiOjE3OTc5ODA0NzAsImV4cCI6MTc5Nzk4MTM3MH0.0f1lWYCZ-CIICRtUhbaj20G2iFEBNrI9rc2NAeAfGYs
+    - name: reservationId
+      value: 993eab80-3dc8-4977-b192-2742d545d18a
+    - name: baseUrl
+      value: http://localhost:8000
+  scripts:
+    - type: after-response
+      code: bru.setVar("purchaseId", res.body.data.id);
+
+settings:
+  encodeUrl: true
+  timeout: 0
+  followRedirects: true
+  maxRedirects: 5
+  forwardAuthorizationHeader: true

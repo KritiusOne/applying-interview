@@ -1,0 +1,26 @@
+name: Local
+variables:
+  - name: baseUrl
+    value: http://localhost:8000
+    enabled: true
+    secret: false
+    type: text
+    description: Base URL for the local API
+  - name: accessToken
+    value: ""
+    enabled: true
+    secret: true
+    type: text
+    description: Fresh JWT obtained from the auth collection (expires after 15 minutes)
+  - name: eventId
+    value: 30000000-0000-4000-8000-000000000001
+    enabled: true
+    secret: false
+    type: text
+    description: UUID of a preloaded event
+  - name: seatId
+    value: a0000000-0000-4000-8000-000000000002
+    enabled: true
+    secret: false
+    type: text
+    description: UUID of a preloaded seat

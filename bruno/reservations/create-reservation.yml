@@ -1,0 +1,42 @@
+info:
+  name: Create reservation
+  type: http
+  seq: 1
+
+http:
+  method: POST
+  url: "{{baseUrl}}/v1/reservations"
+  headers:
+    - name: Content-Type
+      value: application/json
+    - name: Idempotency-Key
+      value: "reservation-{{$guid}}"
+  body:
+    type: json
+    data: |-
+      {
+        "event_id": "{{eventId}}",
+        "seat_ids": ["{{seatId}}"]
+      }
+  auth:
+    type: bearer
+    token: eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxNzhhMjM4Ny1jN2VlLTQwZDktYjM2NC0xZDkyMDg5NTkxYzgiLCJpYXQiOjE3OTc5ODA0NzAsImV4cCI6MTc5Nzk4MTM3MH0.0f1lWYCZ-CIICRtUhbaj20G2iFEBNrI9rc2NAeAfGYs
+
+runtime:
+  variables:
+    - name: baseUrl
+      value: http://localhost:8000
+    - name: eventId
+      value: 30000000-0000-4000-8000-000000000001
+    - name: seatId
+      value: a0000000-0000-4000-8000-000000000001
+  scripts:
+    - type: after-response
+      code: bru.setVar("reservationId", res.body.data.id);
+
+settings:
+  encodeUrl: true
+  timeout: 0
+  followRedirects: true
+  maxRedirects: 5
+  forwardAuthorizationHeader: true

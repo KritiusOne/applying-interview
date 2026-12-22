@@ -1,0 +1,25 @@
+info:
+  name: List purchases
+  type: http
+  seq: 2
+
+http:
+  method: GET
+  url: "{{baseUrl}}/v1/purchases"
+  auth:
+    type: bearer
+    token: "{{accessToken}}"
+
+runtime:
+  variables:
+    - name: baseUrl
+      value: http://localhost:8000
+    - name: accessToken
+      value: eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxNzhhMjM4Ny1jN2VlLTQwZDktYjM2NC0xZDkyMDg5NTkxYzgiLCJpYXQiOjE3OTc5ODA0NzAsImV4cCI6MTc5Nzk4MTM3MH0.0f1lWYCZ-CIICRtUhbaj20G2iFEBNrI9rc2NAeAfGYs
+
+settings:
+  encodeUrl: true
+  timeout: 0
+  followRedirects: true
+  maxRedirects: 5
+  forwardAuthorizationHeader: true

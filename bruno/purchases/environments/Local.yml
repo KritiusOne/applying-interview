@@ -1,0 +1,20 @@
+name: Local
+variables:
+  - name: baseUrl
+    value: http://localhost:8000
+    enabled: true
+    secret: false
+    type: text
+    description: Base URL for the local API
+  - name: accessToken
+    value: ""
+    enabled: true
+    secret: true
+    type: text
+    description: Fresh JWT obtained from the auth collection (expires after 15 minutes)
+  - name: reservationId
+    value: ""
+    enabled: true
+    secret: false
+    type: text
+    description: data.id returned by POST /v1/reservations (reservation_requests.id), not reservations.id

@@ -1,0 +1,8 @@
+opencollection: 1.0.0
+info:
+  name: Applying Interview API - Purchases
+  type: collection
+  version: 1.0.0
+extensions:
+  bruno:
+    defaultEnvironment: Local
