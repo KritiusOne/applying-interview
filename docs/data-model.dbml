@@ -1,6 +1,6 @@
 Project ticketing {
   database_type: 'PostgreSQL'
-  Note: 'Modelo implementado en la revisión Alembic 0002_add_reservation_model.'
+  Note: 'Modelo implementado en las revisiones Alembic 0002_add_reservation_model y 0003_scope_idempotency_key.'
 }
 
 Enum reservation_state {
@@ -61,7 +61,7 @@ Table reservation_requests {
   id uuid [pk]
   user_id uuid [not null]
   operation request_operation [not null]
-  idempotency_key varchar(255) [not null, unique]
+  idempotency_key varchar(255) [not null]
   request_hash text [not null]
   outcome reservation_request_outcome [not null]
   response_status int
@@ -72,9 +72,10 @@ Table reservation_requests {
 
   indexes {
     (id, event_id) [unique, name: 'uq_reservation_requests_id_event']
+    (user_id, operation, idempotency_key) [unique, name: 'uq_reservation_requests_user_operation_key']
   }
 
-  Note: 'idempotency_key es único globalmente entre operaciones exitosas persistidas. Los conflictos por disponibilidad no crean fila; un reintento vuelve a evaluar la solicitud. create_reservation agrupa sus asignaciones y guarda event_id; confirm_reservation guarda target_request_id de la solicitud original. Solo uno de esos campos aplica según operation.'
+  Note: 'La idempotencia se limita por usuario, operación y clave (uq_reservation_requests_user_operation_key). Los conflictos por disponibilidad no crean fila; un reintento vuelve a evaluar la solicitud. create_reservation agrupa sus asignaciones y guarda event_id; confirm_reservation guarda target_request_id de la solicitud original. Solo uno de esos campos aplica según operation.'
 }
 
 Table reservations {

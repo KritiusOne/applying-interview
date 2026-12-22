@@ -1,59 +1,154 @@
 # API de reservas de entradas
 
-Backend FastAPI para reservas de entradas. El alcance actual de autenticación
-incluye signup, login y consulta del usuario autenticado:
+Backend FastAPI para reservas de entradas. El alcance implementado incluye
+autenticación con JWT, reserva temporal de asientos, confirmación simulada de
+compra (sin pasarela de pago) y consulta de compras del usuario autenticado.
+
+## Endpoints
+
+Todas las rutas de negocio están versionadas bajo `/v1` y las protegidas
+requieren `Authorization: Bearer <JWT>`.
 
 - `POST /v1/users` — crea una cuenta y devuelve un JWT (`201`).
 - `POST /v1/sessions` — inicia sesión y devuelve un JWT (`200`).
-- `GET /v1/users/me` — devuelve el usuario autenticado mediante Bearer JWT.
+- `GET /v1/users/me` — devuelve el usuario autenticado.
+- `POST /v1/reservations` — reserva uno o varios asientos, todos o ninguno.
+  Requiere `Idempotency-Key` y devuelve `201` con la reserva en estado `held`.
+- `POST /v1/purchases` — confirma una reserva vigente como compra simulada.
+  Requiere `Idempotency-Key`; devuelve `201` cuando crea la confirmación y
+  `200` cuando la reserva ya estaba confirmada.
+- `GET /v1/purchases` — lista exclusivamente las compras confirmadas del usuario
+  autenticado (`200`).
 
-La documentación OpenAPI se publica automáticamente en `/docs`. La colección
-Bruno de autenticación está en [`bruno/auth`](./bruno/auth); ábrela en Bruno y
-usa el entorno `Local` para apuntar a `http://localhost:8000`. Signup y login
-guardan el JWT de la respuesta para que `Current user` lo use automáticamente.
+No se incluyen CRUD de catálogo, consulta de disponibilidad, `GET` de una
+reserva individual, liberación manual, pagos ni proceso periódico de expiración.
 
-## Capas y decisiones de autenticación
+### Formato de respuestas
 
-- Presentation: routers versionados y esquemas Pydantic.
-- Application: casos de uso y puertos de usuarios, hash y tokens.
-- Domain: entidad User independiente del ORM.
-- Infrastructure: repositorio SQLAlchemy, modelo code-first, migración Alembic,
-  Argon2id y JWT HS256.
-- El email se normaliza con `strip().lower()` y la unicidad case-insensitive se
-  garantiza con el índice único `uq_users_email_ci`.
-- Passwords requieren 12–128 caracteres; no se exige una combinación fija de
-  clases de caracteres. El hash usa Argon2id (19 MiB, 2 iteraciones, paralelismo 1).
+Las respuestas de reservas y compras usan un sobre uniforme; los códigos HTTP
+siguen siendo los códigos REST habituales (`201`, `200`, `401`, `404`, `409`,
+`422`, `503`):
+
+```json
+{
+  "status": "success",
+  "data": {}
+}
+```
+
+```json
+{
+  "status": "error",
+  "data": {
+    "code": "seat_unavailable",
+    "message": "One or more requested seats are not available.",
+    "details": []
+  }
+}
+```
+
+`details` solo se incluye en errores de validación. Los errores de
+autenticación previos conservan su contrato original salvo el `503` de
+dependencias no configuradas, que usa el sobre anterior.
+
+Ejemplos de compra confirmada, sin importe ni moneda:
+
+```json
+{
+  "status": "success",
+  "data": {
+    "id": "uuid",
+    "event": {
+      "id": "uuid",
+      "name": "Nombre del evento",
+      "starts_at": "2027-01-02T18:00:00Z"
+    },
+    "seats": [
+      {
+        "id": "uuid",
+        "tribune": "Tribuna Norte",
+        "row": "A",
+        "number": 1
+      }
+    ],
+    "confirmed_at": "2026-12-22T12:00:00Z",
+    "status": "confirmed"
+  }
+}
+```
+
+## Reservas, idempotencia y consistencia
+
+- `seat_ids` debe ser una lista no vacía de UUID únicos; el máximo por reserva
+  es configurable con `MAX_SEATS_PER_RESERVATION` (valor por defecto `6`,
+  máximo permitido `6`).
+- El TTL de la reserva es configurable con `RESERVATION_TTL_SECONDS` (valor por
+  defecto `600` segundos, rango `1..86400`). El cliente no puede ampliar el
+  plazo.
+- La creación de reserva valida evento y asientos, reclama la clave
+  idempotente, bloquea las asignaciones activas de los asientos en orden
+  determinista (`seat_id`), libera los holds vencidos de los asientos
+  solicitados y crea todas las asignaciones dentro de una transacción. Si
+  cualquier asiento está ocupado, se revierte todo y no se consume la clave.
+- El índice único parcial `uq_reservations_active_event_seat` impide dos
+  asignaciones `held` o `sold` para el mismo evento y asiento; las carreras de
+  inserción concurrentes se resuelven con esa restricción de PostgreSQL.
+- La confirmación bloquea las filas de la reserva y solo cambia
+  condicionalmente filas `held` con `expires_at` posterior al instante actual a
+  `sold`. Una reserva vencida o liberada devuelve `409`; una reserva de otro
+  usuario o inexistente devuelve `404`. Si la reserva ya está vendida se
+  devuelve la compra existente sin duplicarla.
+- La idempotencia se limita a `(user_id, operation, idempotency_key)`. La misma
+  clave y contenido reproducen el código y cuerpo exitosos guardados; cambiar
+  el contenido da `409`. La clave es obligatoria, no vacía y de hasta 255
+  caracteres. La clave se consulta siempre con el usuario autenticado, de modo
+  que una clave de otro usuario no se reutiliza ni revela su respuesta.
+- Un conflicto de disponibilidad no persiste la clave; un reintento vuelve a
+  evaluar el estado actual. No hay proceso periódico de expiración todavía:
+  los holds vencidos se liberan al reservar esos asientos y la confirmación
+  rechaza reservas vencidas.
+- La compra se deriva de las filas `reservations` en estado `sold`; su
+  identificador estable es el `reservation_request_id` de la reserva original.
+  No existe una tabla independiente de compras.
+
+## Capas y decisiones
+
+- Presentation: routers versionados, esquemas Pydantic, autenticación, validación
+  y traducción de errores a respuestas HTTP.
+- Application: casos de uso y puertos transaccionales de reservas/compras.
+- Domain: entidades `User`, `Reservation` y `Purchase`, estados e invariantes
+  sin depender de FastAPI, ORM, PostgreSQL ni AWS.
+- Infrastructure: repositorio SQLAlchemy de usuarios, unidad de trabajo
+  transaccional de reservas, modelos code-first, migraciones Alembic, Argon2id,
+  JWT HS256, configuración y composición.
+- El email se normaliza con `strip().lower()` y su unicidad case-insensitive se
+  garantiza con `uq_users_email_ci`.
+- Passwords requieren 12–128 caracteres; se persiste solo el hash Argon2id.
 - JWT de acceso HS256, duración inicial de 900 segundos (máximo 86 400), sin
   refresh token. El secreto es obligatorio y debe tener al menos 32 bytes.
+- Las migraciones se aplican explícitamente con Alembic; la API no ejecuta
+  migraciones al arrancar.
 
-## Ejecución y límites actuales
+## Ejecución y configuración
 
 Instalar las dependencias de `requirements.txt`. Para desarrollo local, crear
 una base y un rol PostgreSQL dedicados (no usar el superusuario desde la API).
-Por ejemplo, desde pgAdmin o una sesión administrativa de `psql`, crear el rol
-`ticketing_app` con una contraseña local y la base `ticketing_dev` con ese rol
-como propietario.
 
-La aplicación carga automáticamente el archivo `.env` desde el directorio
-actual. Copia [`.env.example`](./.env.example) a `.env` en la raíz del proyecto
-y completa los valores locales. También puedes definir las variables en la
-sesión de PowerShell desde la que ejecutarás la API. `.env` está excluido de Git:
-no compartas ni confirmes sus valores reales. En producción, configura los
-secretos mediante el mecanismo de secretos del entorno de despliegue; no uses
-`.env` como almacén de secretos.
+La aplicación carga automáticamente `.env` desde el directorio actual. Copia
+[`.env.example`](./.env.example) a `.env` y completa los valores locales. Las
+variables de reserva son opcionales:
 
-Ejemplo de configuración directa en PowerShell:
-
-```powershell
-$env:DATABASE_URL = "postgresql+psycopg://ticketing_app:<password-codificado-para-URL>@localhost:5432/ticketing_dev"
-$env:JWT_SIGNING_KEY = (& .\.venv\Scripts\python.exe -c "import secrets; print(secrets.token_urlsafe(32))").Trim()
+```env
+RESERVATION_TTL_SECONDS=600
+MAX_SEATS_PER_RESERVATION=6
 ```
 
-La clave JWT debe contener al menos 32 bytes. La contraseña del URL debe estar
-codificada para URL si incluye caracteres reservados. No guardar valores reales
-en el repositorio ni compartirlos entre entornos.
+`DATABASE_URL` debe usar el driver `postgresql+psycopg` y `JWT_SIGNING_KEY`
+debe contener al menos 32 bytes. No guardes valores reales en el repositorio.
+En producción, configura secretos mediante el mecanismo de secretos del entorno
+de despliegue.
 
-Aplicar las migraciones y arrancar la API:
+Aplicar migraciones (incluida `0003_scope_idempotency_key`) y arrancar la API:
 
 ```powershell
 .\.venv\Scripts\alembic.exe upgrade head
@@ -61,39 +156,49 @@ Aplicar las migraciones y arrancar la API:
 .\.venv\Scripts\uvicorn.exe app.main:app --reload
 ```
 
-La aplicación y Alembic leen el mismo `DATABASE_URL`. El engine y las sesiones
-SQLAlchemy se componen al crear la aplicación; cada solicitud obtiene y cierra
-su propia sesión. `ACCESS_TOKEN_TTL_SECONDS` es opcional y tiene un valor por
-defecto de 900 segundos. Sin `DATABASE_URL` o `JWT_SIGNING_KEY`, las rutas de
-autenticación fallan de forma cerrada con `503`; no hay persistencia en memoria.
-`GET /health` solo comprueba que la API responde, no la conectividad con la base.
-Las variables se cargan en el objeto tipado `settings`, definido en
-[`config.py`](./app/infrastructure/config/config.py). Pydantic Settings mapea
-automáticamente los nombres de sus campos a variables de entorno sin distinguir
-mayúsculas/minúsculas; para agregar una nueva, declara el campo ahí y consúmelo
-desde `settings`, sin leer el entorno directamente en otros módulos.
+La migración `0003_scope_idempotency_key` reemplaza la unicidad global de
+`reservation_requests.idempotency_key` por la restricción compuesta
+`uq_reservation_requests_user_operation_key`; debe revisarse y ejecutarse
+explícitamente sobre la base de desarrollo. La aplicación y Alembic leen la
+misma `DATABASE_URL`. Sin configuración de persistencia, las rutas de negocio
+fallan de forma cerrada con `503`; no hay persistencia en memoria.
 
-Las pruebas unitarias siguen usando repositorios falsos. Para ejecutar la prueba
-de integración PostgreSQL, crear una base de pruebas separada cuyo nombre termine
-en `_test` (por ejemplo `ticketing_test`) y configurar explícitamente:
+La documentación OpenAPI se publica automáticamente en `/docs`. La colección
+Bruno de autenticación está en [`bruno/auth`](./bruno/auth); las de reservas y
+compras están en [`bruno/reservations`](./bruno/reservations) y
+[`bruno/purchases`](./bruno/purchases). Abre cada colección en Bruno y usa el
+entorno `Local` para apuntar a `http://localhost:8000`.
+
+## Pruebas y límites actuales
+
+Las pruebas unitarias usan dobles o no necesitan base. Para ejecutar las
+pruebas de integración PostgreSQL, crear una base aislada cuyo nombre termine en
+`_test` (por ejemplo `ticketing_test`) y configurar explícitamente:
 
 ```powershell
 $env:POSTGRES_TEST_DATABASE_URL = "postgresql+psycopg://ticketing_app:<password-codificado-para-URL>@localhost:5432/ticketing_test"
 .\.venv\Scripts\python.exe -m unittest discover -s tests -v
 ```
 
-La prueba aplica las migraciones a esa base aislada, verifica signup/login y
-consulta del usuario, y elimina el usuario creado. Sin
-`POSTGRES_TEST_DATABASE_URL`, esa prueba se omite. No uses aquí una URL de
-desarrollo compartida ni de producción.
+La suite aplica las migraciones a esa base `_test` y cubre autenticación,
+restricciones de esquema, reservas de varios asientos, carreras por el mismo
+asiento y conjuntos solapados, idempotencia (reintentos concurrentes, conflicto
+de cuerpo y ámbitos por usuario/operación), confirmación, expiración diferida,
+carrera entre confirmación y liberación vencida, y consulta de compras. Sin
+`POSTGRES_TEST_DATABASE_URL`, las pruebas de integración se omiten. No uses
+aquí una URL de desarrollo compartida ni de producción.
 
-PostgreSQL 18 local cumple el mínimo documentado de PostgreSQL 15+, pero no
-demuestra compatibilidad con la versión mínima. La conexión local no configura
-Terraform ni determina la versión del PostgreSQL administrado que se elija para
-AWS. La infraestructura Terraform/AWS y el despliegue siguen pendientes.
+Estado verificado en la última ejecución local: `38` pruebas pasan con
+PostgreSQL 18 local. PostgreSQL 15+ es el mínimo documentado; no se ha validado
+la compatibilidad con la versión mínima. No se han ejecutado pruebas de carga
+representativas para el escenario de 200 000 compradores y 40 000 asientos, ni
+se ha desplegado la API en Lambda/API Gateway. Terraform/AWS sigue pendiente.
+El proceso periódico de expiración, la precarga de catálogo, la política de
+retención de claves idempotentes y los pagos reales quedan fuera de este
+alcance.
 
 La arquitectura y sus decisiones globales están en
-[`docs/architecture.md`](./docs/architecture.md); el plan y sus defaults MVP en
-[`ai/0001-initial-step/login-signup-plan.md`](./ai/0001-initial-step/login-signup-plan.md).
-El plan y estado de la conexión local están en
-[`ai/0001-initial-step/postgresql-local-development-plan.md`](./ai/0001-initial-step/postgresql-local-development-plan.md).
+[`docs/architecture.md`](./docs/architecture.md); el modelo de datos en
+[`docs/data-model.dbml`](./docs/data-model.dbml); el plan y sus decisiones en
+[`ai/reservations/plan.md`](./ai/reservations/plan.md) y
+[`ai/reservations/implementation-notes.md`](./ai/reservations/implementation-notes.md).
