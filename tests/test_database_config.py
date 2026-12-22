@@ -1,4 +1,7 @@
+from contextlib import chdir
 import os
+from pathlib import Path
+from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
@@ -55,9 +58,27 @@ class DatabaseConfigTests(unittest.TestCase):
         )
         self.assertNotIn("secret", repr(settings))
 
+    def test_settings_load_dotenv_file_from_working_directory(self) -> None:
+        with TemporaryDirectory() as directory:
+            Path(directory, ".env").write_text(
+                "DATABASE_URL=postgresql+psycopg://ticketing:secret@localhost:5432/ticketing_dev\n"
+                "JWT_SIGNING_KEY=dotenv-signing-key-that-is-at-least-32-bytes\n"
+                "ACCESS_TOKEN_TTL_SECONDS=600\n",
+                encoding="utf-8",
+            )
+            with patch.dict(os.environ, {}, clear=True), chdir(directory):
+                settings = Settings()
+
+        assert settings.database_url is not None
+        assert settings.jwt_signing_key is not None
+        self.assertEqual(
+            settings.database_url.get_secret_value().split("/")[-1], "ticketing_dev"
+        )
+        self.assertEqual(settings.access_token_ttl_seconds, 600)
+
     def test_settings_requires_database_url_when_requested(self) -> None:
         with patch.dict(os.environ, {}, clear=True):
-            settings = Settings()
+            settings = Settings(_env_file=None)
             with self.assertRaisesRegex(RuntimeError, "DATABASE_URL"):
                 settings.require_database_url()
 

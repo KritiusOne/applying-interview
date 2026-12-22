@@ -7,8 +7,10 @@ incluye signup, login y consulta del usuario autenticado:
 - `POST /v1/sessions` — inicia sesión y devuelve un JWT (`200`).
 - `GET /v1/users/me` — devuelve el usuario autenticado mediante Bearer JWT.
 
-La documentación OpenAPI se publica automáticamente en `/docs`. Ejemplos HTTP:
-[`docs/auth.http`](./docs/auth.http).
+La documentación OpenAPI se publica automáticamente en `/docs`. La colección
+Bruno de autenticación está en [`bruno/auth`](./bruno/auth); ábrela en Bruno y
+usa el entorno `Local` para apuntar a `http://localhost:8000`. Signup y login
+guardan el JWT de la respuesta para que `Current user` lo use automáticamente.
 
 ## Capas y decisiones de autenticación
 
@@ -30,7 +32,17 @@ Instalar las dependencias de `requirements.txt`. Para desarrollo local, crear
 una base y un rol PostgreSQL dedicados (no usar el superusuario desde la API).
 Por ejemplo, desde pgAdmin o una sesión administrativa de `psql`, crear el rol
 `ticketing_app` con una contraseña local y la base `ticketing_dev` con ese rol
-como propietario. Después, configurar en la sesión de PowerShell:
+como propietario.
+
+La aplicación carga automáticamente el archivo `.env` desde el directorio
+actual. Copia [`.env.example`](./.env.example) a `.env` en la raíz del proyecto
+y completa los valores locales. También puedes definir las variables en la
+sesión de PowerShell desde la que ejecutarás la API. `.env` está excluido de Git:
+no compartas ni confirmes sus valores reales. En producción, configura los
+secretos mediante el mecanismo de secretos del entorno de despliegue; no uses
+`.env` como almacén de secretos.
+
+Ejemplo de configuración directa en PowerShell:
 
 ```powershell
 $env:DATABASE_URL = "postgresql+psycopg://ticketing_app:<password-codificado-para-URL>@localhost:5432/ticketing_dev"

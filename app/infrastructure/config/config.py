@@ -6,7 +6,12 @@ from app.infrastructure.config.database import parse_database_url
 
 
 class Settings(BaseSettings):
-    model_config = SettingsConfigDict(case_sensitive=False, env_ignore_empty=True)
+    model_config = SettingsConfigDict(
+        case_sensitive=False,
+        env_ignore_empty=True,
+        env_file=".env",
+        env_file_encoding="utf-8",
+    )
 
     database_url: SecretStr | None = None
     jwt_signing_key: SecretStr | None = None
