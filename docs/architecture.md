@@ -2,10 +2,15 @@
 
 ## Alcance y estado
 
-Diseño lógico inicial de la API de reservas. El alcance actual es el backend;
-no se planifica implementar un frontend. Esta propuesta no representa recursos
+Diseño lógico de la API de reservas. El alcance actual es el backend; no se
+planifica implementar un frontend. Esta propuesta no representa recursos
 desplegados ni una topología AWS cerrada. El servicio concreto de PostgreSQL y el
 disparador de expiraciones siguen pendientes.
+
+En código están implementados autenticación (signup/login/consulta), reserva
+temporal de uno o varios asientos, confirmación simulada de compra y consulta de
+compras del usuario autenticado. La expiración periódica automática, la precarga
+de catálogo, el despliegue y las pruebas de carga siguen pendientes.
 
 ## Stack y alcance funcional
 
@@ -86,12 +91,18 @@ registrada en [ADR-0002](./adr/0002-arquitectura-limpia-por-capas.md).
 - **Infrastructure de la aplicación:** adaptadores PostgreSQL, hash/JWT,
   configuración centralizada en un objeto `Settings` y composición de
   dependencias. Implementa los puertos internos.
-- **Estado de autenticación:** endpoints y lógica por capas están
-  implementados. La composición SQLAlchemy crea sesiones por solicitud a partir
-  de `DATABASE_URL`; Alembic aplica migraciones usando la misma variable. La
-  clave JWT se configura mediante `JWT_SIGNING_KEY`. Si falta configuración, la
-  API responde `503` en las rutas de autenticación en vez de simular
-  persistencia. El flujo de reservas y el despliegue siguen pendientes.
+- **Estado de autenticación, reservas y compras:** endpoints y lógica por capas
+  están implementados. La composición SQLAlchemy crea sesiones por solicitud a
+  partir de `DATABASE_URL`; Alembic aplica migraciones usando la misma variable.
+  La clave JWT se configura mediante `JWT_SIGNING_KEY`; el TTL de reserva y el
+  máximo de asientos se configuran con `RESERVATION_TTL_SECONDS` y
+  `MAX_SEATS_PER_RESERVATION` (máximo 6). Si falta configuración, la API
+  responde `503` en vez de simular persistencia. El proceso periódico de
+  expiraciones y el despliegue siguen pendientes.
+- **Formato HTTP de reservas y compras:** las rutas nuevas usan sobre
+  `{"status": "success" | "error", "data": ...}` manteniendo códigos HTTP
+  RESTful. Los errores de dominio y validación se traducen en Presentation sin
+  exponer detalles internos.
 - **Terraform:** vive fuera del paquete Python en `infra/terraform/`; describe
   recursos y despliegue, no es la capa Infrastructure de la aplicación.
 
@@ -102,19 +113,34 @@ transporte, pero no sustituye la autenticación.
 
 1. Signup/login valida las credenciales; el signup devuelve un JWT. Persistir
    solo un hash de contraseña, nunca el valor original.
-2. El cliente consulta zonas y disponibilidad. Esa lectura es informativa y no
-   garantiza que los asientos sigan libres cuando se solicite la reserva.
-3. La solicitud de reserva revalida los asientos y los cambia a reservados en una
-   sola transacción. Para varios asientos, se bloquean en orden determinista y
-   se confirma todo o nada; la segunda solicitud concurrente por el mismo asiento
-   obtiene un conflicto tras comprobar el estado actualizado.
-4. El cliente consulta el estado de su propia reserva autenticándose con JWT.
-5. Un proceso periódico puede liberar reservas pendientes vencidas. La transición
-   de expiración debe competir de forma segura con la confirmación y no liberar
-   una reserva ya confirmada. El mecanismo de planificación todavía no está
-   elegido.
-6. La duración de la reserva será configurable; unidad, valor inicial, límites y
-   fuente de configuración siguen pendientes.
+2. El catálogo de estadios, tribunas, asientos y eventos se precarga por una vía
+   externa a estos endpoints; no se añade CRUD de catálogo. La disponibilidad
+   consultada fuera de la API es informativa y no reserva asientos.
+3. `POST /v1/reservations` valida el evento y que los asientos pertenezcan a su
+   estadio, reclama la clave idempotente `(user_id, operation, idempotency_key)`
+   y, dentro de una transacción PostgreSQL, bloquea las asignaciones activas
+   en orden determinista por `seat_id`, libera los holds vencidos de esos
+   asientos e inserta todas las filas nuevas o revierte todo. El índice único
+   parcial `uq_reservations_active_event_seat` arbitra carreras de inserción
+   concurrentes; un fallo de disponibilidad no persiste la clave.
+4. `POST /v1/purchases` reclama su propia clave idempotente, comprueba que la
+   reserva pertenezca al usuario autenticado, bloquea sus filas y cambia
+   condicionalmente solo asignaciones `held` con `expires_at > now()` a `sold`.
+   Repetir con la misma clave y contenido devuelve el resultado guardado;
+   confirmar otra vez una reserva ya vendida devuelve la compra existente sin
+   duplicarla. No procesa pagos.
+5. `GET /v1/purchases` deriva las compras confirmadas de las filas `reservations`
+   en estado `sold` filtradas por el usuario propietario de la solicitud original.
+   No hay tabla independiente de compras ni importe/moneda.
+6. La duración de la reserva es configurable mediante
+   `RESERVATION_TTL_SECONDS` (valor inicial 600 segundos) y el máximo de asientos
+   mediante `MAX_SEATS_PER_RESERVATION` (valor inicial y máximo 6). El cliente
+   no puede ampliar el plazo.
+7. La liberación periódica de holds vencidos queda aplazada. Mientras tanto,
+   `POST /v1/reservations` libera los holds vencidos de los asientos solicitados
+   dentro de su transacción y `POST /v1/purchases` rechaza reservas vencidas
+   aunque su estado aún no se haya actualizado. La transición condicionada
+   garantiza que una expiración futura nunca libere filas `sold`.
 
 La respuesta síncrona no serializa llamadas ni elimina carreras. La exclusión se
 garantiza en PostgreSQL, no con locks en memoria de Lambda. Una cola no sustituye
@@ -139,14 +165,14 @@ especialmente con solicitudes que compiten por los mismos asientos.
 |---|---|---|
 | Público general, signup con correo y contraseña que devuelve JWT | Routers de autenticación + caso de uso + adaptador de hash/JWT | Implementado en código; runtime requiere repositorio y clave inyectados. Guardar solo hashes de contraseñas. |
 | El comprador consulta una zona y elige asientos concretos | Endpoints de zonas/disponibilidad para un consumidor externo de la API | El flujo está definido; contrato y modelo todavía pendientes. No se incluye frontend. |
-| Comprobar y reservar sin sobreventa | Caso de uso de reserva + transacción y bloqueos en PostgreSQL | Diseño propuesto; esquema, SQL y pruebas de concurrencia pendientes. |
-| Consultar estado de la reserva/compra | Endpoint autenticado + caso de uso de consulta + PostgreSQL | Requisito reflejado; endpoint no implementado. |
-| Liberar reservas vencidas sin cancelar una confirmada | Caso de uso de expiración + proceso periódico candidato | Regla requerida; planificador e infraestructura aún por decidir. |
-| Tiempo de reserva configurable | Configuración de aplicación/despliegue | Acordado que no sea fijo; parámetro, unidad y rango pendientes. |
+| Comprobar y reservar sin sobreventa | Caso de uso de reserva + transacción y bloqueos en PostgreSQL | Implementado para `POST /v1/reservations`; validado con pruebas de integración PostgreSQL, incluidas carreras por el mismo asiento y conjuntos solapados. |
+| Consultar compras del usuario | `GET /v1/purchases` + caso de uso + PostgreSQL | Implementado para compras confirmadas del usuario autenticado; no incluye endpoint de una compra individual ni estado de reserva separado. |
+| Liberar reservas vencidas sin cancelar una confirmada | Transición condicionada y liberación diferida en reserva; proceso periódico candidato | Liberación de holds vencidos implementada dentro de `POST /v1/reservations` y rechazo de vencidas en `POST /v1/purchases`; proceso periódico pendiente. |
+| Tiempo de reserva configurable | Configuración de aplicación/despliegue | Implementado con `RESERVATION_TTL_SECONDS=600` por defecto; máximo de asientos `MAX_SEATS_PER_RESERVATION=6` por defecto y límite 6. |
 | API FastAPI en Lambda con URL compartible | API Gateway + Lambda + Mangum | Objetivo de entrega; no desplegado. |
 | Infraestructura como código | Terraform fuera del paquete Python | Herramienta elegida; módulos y recursos no implementados. |
-| Arquitectura por capas | Presentation, Application, Domain, Infrastructure | Dirección acordada; existe el esqueleto de paquetes, pero no los módulos de negocio. |
-| Confirmación de compra idempotente | Caso de uso/endpoint de confirmación | Requisito base, pero falta definir qué actor confirma dado que no habrá pasarela ni pago simulado. |
+| Arquitectura por capas | Presentation, Application, Domain, Infrastructure | Implementada para usuarios, reservas y compras. |
+| Confirmación de compra idempotente | `POST /v1/purchases` con `Idempotency-Key` | Implementada como compra simulada sin pago; devuelve la compra existente si la reserva ya está vendida. |
 | SQS/DLQ para confirmación asíncrona | No incluido en esta versión | Se omite por decisión; reconsiderar solo si el flujo cambia a asíncrono. |
 | 200 000 compradores en diez minutos y 40 000 asientos | Entrada escalable y PostgreSQL como autoridad de exclusión | El promedio uniforme sería ~333 compradores/s; el pico no está especificado y la capacidad no está validada. |
 

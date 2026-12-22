@@ -16,6 +16,8 @@ class Settings(BaseSettings):
     database_url: SecretStr | None = None
     jwt_signing_key: SecretStr | None = None
     access_token_ttl_seconds: int = Field(default=900, ge=1, le=86_400)
+    reservation_ttl_seconds: int = Field(default=600, ge=1, le=86_400)
+    max_seats_per_reservation: int = Field(default=6, ge=1, le=6)
     postgres_test_database_url: SecretStr | None = None
 
     @field_validator("database_url", "postgres_test_database_url")

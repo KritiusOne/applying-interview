@@ -20,3 +20,17 @@ class Reservation:
     expires_at: datetime | None
     created_at: datetime
     updated_at: datetime
+
+    def is_expired(self, now: datetime) -> bool:
+        return (
+            self.state is ReservationState.HELD
+            and self.expires_at is not None
+            and self.expires_at <= now
+        )
+
+    def can_be_confirmed(self, now: datetime) -> bool:
+        return (
+            self.state is ReservationState.HELD
+            and self.expires_at is not None
+            and self.expires_at > now
+        )

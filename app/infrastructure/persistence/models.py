@@ -103,7 +103,10 @@ class ReservationRequestModel(Base):
     __tablename__ = "reservation_requests"
     __table_args__ = (
         UniqueConstraint(
-            "idempotency_key", name="uq_reservation_requests_idempotency_key"
+            "user_id",
+            "operation",
+            "idempotency_key",
+            name="uq_reservation_requests_user_operation_key",
         ),
         UniqueConstraint(
             "id", "event_id", name="uq_reservation_requests_id_event"

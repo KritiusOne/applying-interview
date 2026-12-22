@@ -8,3 +8,11 @@ class InvalidCredentialsError(Exception):
 
 class InvalidTokenError(Exception):
     pass
+
+
+class AuthenticationRequiredError(Exception):
+    pass
+
+
+class InvalidAccessTokenError(Exception):
+    pass

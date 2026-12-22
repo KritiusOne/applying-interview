@@ -43,15 +43,15 @@ class ReservationModelTests(unittest.TestCase):
 
     def test_request_key_is_unique_and_operation_fields_are_consistent(self) -> None:
         requests = Base.metadata.tables["reservation_requests"]
+        expected_key = ("user_id", "operation", "idempotency_key")
         unique_request_key = any(
             isinstance(constraint, UniqueConstraint)
-            and tuple(column.name for column in constraint.columns)
-            == ("idempotency_key",)
+            and tuple(column.name for column in constraint.columns) == expected_key
             for constraint in requests.constraints
         ) or any(
             isinstance(index, Index)
             and index.unique
-            and tuple(column.name for column in index.columns) == ("idempotency_key",)
+            and tuple(column.name for column in index.columns) == expected_key
             for index in requests.indexes
         )
         self.assertTrue(unique_request_key)
