@@ -1,6 +1,6 @@
 Project ticketing {
   database_type: 'PostgreSQL'
-  Note: 'Modelo propuesto; las entidades de reservas aún no están implementadas.'
+  Note: 'Modelo implementado en la revisión Alembic 0002_add_reservation_model.'
 }
 
 Enum reservation_state {
@@ -12,6 +12,10 @@ Enum reservation_state {
 Enum request_operation {
   create_reservation
   confirm_reservation
+}
+
+Enum reservation_request_outcome {
+  succeeded
 }
 
 Table users {
@@ -59,7 +63,7 @@ Table reservation_requests {
   operation request_operation [not null]
   idempotency_key varchar(255) [not null, unique]
   request_hash text [not null]
-  outcome varchar(32) [not null]
+  outcome reservation_request_outcome [not null]
   response_status int
   response_payload jsonb
   event_id uuid

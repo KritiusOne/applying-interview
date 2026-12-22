@@ -1,6 +1,6 @@
 # ADR-0001: Modelo relacional del inventario de asientos por evento
 
-- Estado: Propuesto
+- Estado: Aceptado
 - Fecha: 2026-12-22
 
 ## Contexto

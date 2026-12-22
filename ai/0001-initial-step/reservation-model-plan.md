@@ -5,8 +5,9 @@
 Plan para implementar el modelo propuesto en
 [`docs/adr/0001-modelo-relacional-de-reservas.md`](../../../docs/adr/0001-modelo-relacional-de-reservas.md)
 y representado en [`docs/data-model.dbml`](../../../docs/data-model.dbml).
-La implementación y la ejecución de la migración siguen pendientes; este
-documento no afirma que las tablas ya existan.
+Los modelos ORM y la revisión Alembic están implementados. La revisión se aplicó
+y verificó en la base de pruebas aislada configurada; otros entornos no se han
+migrado.
 
 ## Alcance
 
@@ -43,12 +44,13 @@ su resultado idempotente.
      `confirm_reservation`) y `ReservationRequestOutcome` en Application,
      porque describen la operación idempotente y su resultado. Solo se guardan
      operaciones exitosas; los conflictos de disponibilidad no se persisten.
-4. Usar enums de Python en el código en lugar de comparar strings. La
-   representación de esos valores en la base de datos se decide al implementar
-   los modelos y debe coincidir con las etiquetas de la migración.
-5. Mantener sincronizado el DBML con los campos y enums aprobados. Los valores
-   definitivos de `ReservationRequestOutcome` deben quedar acordados antes de
-   escribir la migración.
+4. Usar enums de Python en el código en lugar de comparar strings. Persistirlos
+   mediante tipos ENUM de PostgreSQL con nombres estables (`reservation_state`,
+   `request_operation` y `reservation_request_outcome`) y etiquetas iguales a
+   los valores de los enums.
+5. Mantener sincronizado el DBML con los campos y enums aprobados.
+   `ReservationRequestOutcome` solo contiene `succeeded`, porque los conflictos
+   por disponibilidad no se persisten.
 
 ## Restricciones del esquema
 
@@ -159,14 +161,12 @@ iniciar la API.
 - La ruta normal de arranque de FastAPI no crea, borra ni migra tablas.
 - `alembic current` después de aplicar la revisión muestra la nueva revisión.
 
-## Validación pendiente
+## Validación
 
-- Revisar a mano el `upgrade()` y `downgrade()` de la nueva revisión antes de
-  ejecutarla.
-- Aplicar la migración primero a una base de pruebas aislada con
-  `DATABASE_URL` configurada explícitamente.
-- Inspeccionar que las tablas/índices creados coincidan con el DBML y probar que
-  `users` y sus datos no se modificaron.
-- Ejecutar la suite existente y añadir pruebas de persistencia para las nuevas
-  restricciones. Las carreras de reserva se validarán cuando los casos de uso
-  estén implementados.
+- Se revisaron `upgrade()` y `downgrade()`; solo crean o retiran los objetos de
+  esta revisión.
+- La migración se aplicó a la base aislada configurada con
+  `POSTGRES_TEST_DATABASE_URL`.
+- La suite completa pasó, incluida la integración PostgreSQL. Las pruebas de
+  persistencia específicas de las restricciones están incluidas; las carreras
+  de reserva quedan pendientes hasta implementar los casos de uso.
