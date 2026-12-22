@@ -129,9 +129,11 @@ transporte, pero no sustituye la autenticación.
    Repetir con la misma clave y contenido devuelve el resultado guardado;
    confirmar otra vez una reserva ya vendida devuelve la compra existente sin
    duplicarla. No procesa pagos.
-5. `GET /v1/purchases` deriva las compras confirmadas de las filas `reservations`
-   en estado `sold` filtradas por el usuario propietario de la solicitud original.
-   No hay tabla independiente de compras ni importe/moneda.
+5. `GET /v1/purchases` deriva el listado de las filas `reservations` del usuario
+   propietario de la solicitud original sin filtrar por estado. Cada elemento
+   expone `status` `held`, `sold` o `released`; los holds incluyen `expires_at`
+   y las compras vendidas incluyen `confirmed_at`. No hay tabla independiente de
+   compras ni importe/moneda.
 6. La duración de la reserva es configurable mediante
    `RESERVATION_TTL_SECONDS` (valor inicial 600 segundos) y el máximo de asientos
    mediante `MAX_SEATS_PER_RESERVATION` (valor inicial y máximo 6). El cliente
@@ -166,7 +168,7 @@ especialmente con solicitudes que compiten por los mismos asientos.
 | Público general, signup con correo y contraseña que devuelve JWT | Routers de autenticación + caso de uso + adaptador de hash/JWT | Implementado en código; runtime requiere repositorio y clave inyectados. Guardar solo hashes de contraseñas. |
 | El comprador consulta una zona y elige asientos concretos | Endpoints de zonas/disponibilidad para un consumidor externo de la API | El flujo está definido; contrato y modelo todavía pendientes. No se incluye frontend. |
 | Comprobar y reservar sin sobreventa | Caso de uso de reserva + transacción y bloqueos en PostgreSQL | Implementado para `POST /v1/reservations`; validado con pruebas de integración PostgreSQL, incluidas carreras por el mismo asiento y conjuntos solapados. |
-| Consultar compras del usuario | `GET /v1/purchases` + caso de uso + PostgreSQL | Implementado para compras confirmadas del usuario autenticado; no incluye endpoint de una compra individual ni estado de reserva separado. |
+| Consultar reservas y compras del usuario | `GET /v1/purchases` + caso de uso + PostgreSQL | Implementado para todas las reservas del usuario autenticado sin filtro de estado; diferencia `held`/`sold`/`released`. No incluye endpoint de una compra individual. |
 | Liberar reservas vencidas sin cancelar una confirmada | Transición condicionada y liberación diferida en reserva; proceso periódico candidato | Liberación de holds vencidos implementada dentro de `POST /v1/reservations` y rechazo de vencidas en `POST /v1/purchases`; proceso periódico pendiente. |
 | Tiempo de reserva configurable | Configuración de aplicación/despliegue | Implementado con `RESERVATION_TTL_SECONDS=600` por defecto; máximo de asientos `MAX_SEATS_PER_RESERVATION=6` por defecto y límite 6. |
 | API FastAPI en Lambda con URL compartible | API Gateway + Lambda + Mangum | Objetivo de entrega; no desplegado. |

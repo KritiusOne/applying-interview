@@ -6,10 +6,26 @@ Implementación completada en código para los tres endpoints del plan:
 
 - `POST /v1/reservations`
 - `POST /v1/purchases`
-- `GET /v1/purchases`
+- `GET /v1/purchases` (actualizado para listar todos los estados)
 
 No se ha desplegado en AWS/Lambda ni se han ejecutado pruebas de carga. No hay
 pasarela de pago ni proceso periódico de expiración.
+
+## Actualización: `GET /v1/purchases` sin filtro de estado
+
+- Se retiró el filtro `ReservationModel.state == ReservationState.SOLD` del
+  listado; ahora devuelve todas las reservas del usuario autenticado,
+  incluyendo `held`, `sold` y `released`.
+- La respuesta diferencia el estado con `status` (`held`, `sold`, `released`).
+  Los holds exponen `expires_at`; las compras vendidas exponen `confirmed_at`
+  y `POST /v1/purchases` devuelve `status: "sold"` en lugar de `"confirmed"`.
+- El orden del listado usa `created_at` descendente y el id como desempate.
+- Pruebas actualizadas: serialización unitaria de los tres estados, contrato
+  OpenAPI y pruebas de integración que listan una reserva `held`, una `sold` y
+  una `released` sin exponer datos de otros usuarios.
+- Validación ejecutada tras el cambio:
+  `.\.venv\Scripts\python.exe -m unittest discover -s tests -v` →
+  `Ran 39 tests` — `OK` (incluye PostgreSQL local y base `_test`).
 
 ## Decisiones aplicadas
 

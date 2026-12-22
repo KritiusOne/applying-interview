@@ -447,7 +447,7 @@ class PostgreSQLReservationsIntegrationTests(unittest.TestCase):
             same_key_other_operation.text,
         )
         self.assertEqual(
-            same_key_other_operation.json()["data"]["status"], "confirmed"
+            same_key_other_operation.json()["data"]["status"], "sold"
         )
 
         with self.session_factory() as session:
@@ -672,6 +672,14 @@ class PostgreSQLReservationsIntegrationTests(unittest.TestCase):
         released_confirm = self.confirm(token_b, second_id, "released-confirm")
         self.assert_error(released_confirm, 409, "reservation_not_active")
 
+        released_listing = self.list_purchases(token_b)
+        self.assertEqual(released_listing.status_code, 200, released_listing.text)
+        released_items = released_listing.json()["data"]
+        self.assertEqual(len(released_items), 1)
+        self.assertEqual(released_items[0]["id"], str(second_id))
+        self.assertEqual(released_items[0]["status"], "released")
+        self.assertNotIn("confirmed_at", released_items[0])
+
     def test_confirm_purchase_idempotency_ownership_and_listing(self) -> None:
         starts_at = datetime(2027, 1, 2, 18, 0, tzinfo=UTC)
         catalog = self.create_catalog(seat_count=4, starts_at=starts_at)
@@ -691,7 +699,9 @@ class PostgreSQLReservationsIntegrationTests(unittest.TestCase):
         self.assertEqual(purchase_body["status"], "success")
         purchase_data = purchase_body["data"]
         self.assertEqual(purchase_data["id"], reservation_id)
-        self.assertEqual(purchase_data["status"], "confirmed")
+        self.assertEqual(purchase_data["status"], "sold")
+        self.assertIn("confirmed_at", purchase_data)
+        self.assertNotIn("expires_at", purchase_data)
         self.assertEqual(
             purchase_data["event"],
             {
@@ -778,8 +788,19 @@ class PostgreSQLReservationsIntegrationTests(unittest.TestCase):
         self.assertEqual(listing_a.status_code, 200, listing_a.text)
         body_a = listing_a.json()
         self.assertEqual(body_a["status"], "success")
-        self.assertEqual(len(body_a["data"]), 1)
-        self.assertEqual(body_a["data"][0]["id"], reservation_id)
+        self.assertEqual(len(body_a["data"]), 2)
+        items_a = {item["id"]: item for item in body_a["data"]}
+        sold_item = items_a[reservation_id]
+        self.assertEqual(sold_item["status"], "sold")
+        self.assertIn("confirmed_at", sold_item)
+        self.assertNotIn("expires_at", sold_item)
+        held_item = items_a[second_reservation.json()["data"]["id"]]
+        self.assertEqual(held_item["status"], "held")
+        self.assertEqual(
+            held_item["expires_at"],
+            second_reservation.json()["data"]["expires_at"],
+        )
+        self.assertNotIn("confirmed_at", held_item)
         self.assertNotIn("amount", listing_a.text)
         self.assertNotIn("currency", listing_a.text)
 
@@ -790,6 +811,7 @@ class PostgreSQLReservationsIntegrationTests(unittest.TestCase):
             listing_b.json()["data"][0]["id"],
             token_b_reservation.json()["data"]["id"],
         )
+        self.assertEqual(listing_b.json()["data"][0]["status"], "sold")
 
         unauthenticated = self.client.get("/v1/purchases")
         self.assert_error(unauthenticated, 401, "authentication_required")

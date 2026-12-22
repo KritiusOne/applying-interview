@@ -1,7 +1,7 @@
 from fastapi import APIRouter, Depends, status
 from fastapi.responses import JSONResponse
 
-from app.application.use_cases.create_reservation import CreateReservation
+from app.application.use_cases.create_reservation_use_case import CreateReservation
 from app.domain.entities.user import User
 from app.presentation.dependencies import (
     get_authenticated_user,

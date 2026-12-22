@@ -67,5 +67,6 @@ class PurchaseResponse(BaseModel):
     id: UUID
     event: PurchaseEventResponse
     seats: list[PurchaseSeatResponse]
-    confirmed_at: datetime
-    status: Literal["confirmed"]
+    status: Literal["held", "sold", "released"]
+    expires_at: datetime | None = None
+    confirmed_at: datetime | None = None

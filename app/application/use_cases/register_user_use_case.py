@@ -1,7 +1,7 @@
 from datetime import UTC, datetime
 from uuid import uuid4
 
-from app.application.ports.auth import PasswordHasher, TokenProvider, UserRepository
+from app.application.ports.auth_ports import PasswordHasher, TokenProvider, UserRepository
 from app.domain.entities.user import User
 from app.domain.exceptions.authentication import DuplicateEmailError
 from app.domain.value_objects.email_address import normalize_email

@@ -10,11 +10,14 @@ from pydantic import ValidationError
 from app.application.reservation_support import (
     confirm_reservation_fingerprint,
     create_reservation_fingerprint,
+    purchase_response_data,
 )
+from app.domain.entities.purchase import Purchase, PurchaseEvent, PurchaseSeat
 from app.domain.entities.reservation import Reservation, ReservationState
 from app.infrastructure.config.config import Settings
 from app.infrastructure.config.reservation import ReservationSettings
 from app.main import create_app
+from app.presentation.schemas.reservation import PurchaseResponse
 
 
 class ReservationSettingsTests(unittest.TestCase):
@@ -80,6 +83,75 @@ class ReservationDomainTests(unittest.TestCase):
         self.assertFalse(sold.can_be_confirmed(now))
 
 
+class PurchaseResponseSerializationTests(unittest.TestCase):
+    def test_status_and_timestamps_distinguish_held_sold_and_released(self) -> None:
+        now = datetime(2026, 12, 22, 12, 0, tzinfo=UTC)
+        purchase_id = uuid4()
+        event = PurchaseEvent(
+            id=uuid4(),
+            name="Event",
+            starts_at=now + timedelta(days=1),
+        )
+        seats = (
+            PurchaseSeat(
+                id=uuid4(),
+                tribune="Tribuna Norte",
+                row="A",
+                number=1,
+            ),
+        )
+        cases = [
+            (
+                Purchase(
+                    id=purchase_id,
+                    event=event,
+                    seats=seats,
+                    status=ReservationState.HELD,
+                    created_at=now,
+                    expires_at=now + timedelta(minutes=10),
+                ),
+                "held",
+                "expires_at",
+                "confirmed_at",
+            ),
+            (
+                Purchase(
+                    id=purchase_id,
+                    event=event,
+                    seats=seats,
+                    status=ReservationState.SOLD,
+                    created_at=now,
+                    confirmed_at=now + timedelta(minutes=1),
+                ),
+                "sold",
+                "confirmed_at",
+                "expires_at",
+            ),
+            (
+                Purchase(
+                    id=purchase_id,
+                    event=event,
+                    seats=seats,
+                    status=ReservationState.RELEASED,
+                    created_at=now,
+                    expires_at=now + timedelta(minutes=10),
+                ),
+                "released",
+                "expires_at",
+                "confirmed_at",
+            ),
+        ]
+
+        for purchase, expected_status, present_field, absent_field in cases:
+            with self.subTest(status=expected_status):
+                data = purchase_response_data(purchase)
+                self.assertEqual(data["status"], expected_status)
+                self.assertIn(present_field, data)
+                self.assertNotIn(absent_field, data)
+                parsed = PurchaseResponse.model_validate(data)
+                self.assertEqual(parsed.status, expected_status)
+
+
 class ReservationFingerprintTests(unittest.TestCase):
     def test_fingerprints_are_stable_sha256_values(self) -> None:
         event_id = uuid4()
@@ -113,6 +185,10 @@ class OpenApiTests(unittest.TestCase):
         self.assertIn("ReservationCreateRequest", schemas)
         self.assertIn("PurchaseResponse", schemas)
         self.assertIn("ErrorEnvelope", schemas)
+        purchase_status = schemas["PurchaseResponse"]["properties"]["status"]
+        self.assertEqual(
+            set(purchase_status["enum"]), {"held", "sold", "released"}
+        )
 
     def test_unconfigured_reservation_persistence_fails_closed(self) -> None:
         client = TestClient(create_app())

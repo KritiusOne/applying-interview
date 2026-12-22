@@ -8,7 +8,7 @@ from sqlalchemy import delete
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from app.application.ports.reservation import (
+from app.application.ports.reservation_ports import (
     ReservationRequestOperation,
     ReservationRequestOutcome,
 )

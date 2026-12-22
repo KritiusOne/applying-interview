@@ -1,8 +1,8 @@
 from fastapi import APIRouter, Depends, status
 from fastapi.responses import JSONResponse
 
-from app.application.use_cases.confirm_reservation import ConfirmReservation
-from app.application.use_cases.list_purchases import ListPurchases
+from app.application.use_cases.confirm_reservation_use_case import ConfirmReservation
+from app.application.use_cases.list_purchases_use_case import ListPurchases
 from app.domain.entities.user import User
 from app.presentation.dependencies import (
     get_authenticated_user,
@@ -62,10 +62,16 @@ def confirm_purchase(
 @router.get(
     "",
     response_model=SuccessEnvelope[list[PurchaseResponse]],
+    response_model_exclude_none=True,
     responses={
         401: {"model": ErrorEnvelope, "description": "Autenticación requerida."},
     },
-    summary="Listar las compras confirmadas del usuario autenticado",
+    summary="Listar las reservas y compras del usuario autenticado",
+    description=(
+        "Devuelve todas las reservas del usuario autenticado sin filtrar por "
+        "estado. Cada elemento incluye status held, sold o released; los holds "
+        "incluyen expires_at y las compras sold incluyen confirmed_at."
+    ),
 )
 def list_purchases(
     current_user: User = Depends(get_authenticated_user),

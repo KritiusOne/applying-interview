@@ -8,7 +8,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, sessionmaker
 
 from app.application.exceptions import IdempotencyClaimConflictError
-from app.application.ports.reservation import (
+from app.application.ports.reservation_ports import (
     IdempotencyRecord,
     ReservationRequestOperation,
     ReservationRequestOutcome,
@@ -292,7 +292,6 @@ class SqlAlchemyReservationUnitOfWork(ReservationUnitOfWork):
                 ReservationRequestModel.user_id == user_id,
                 ReservationRequestModel.operation
                 == ReservationRequestOperation.CREATE_RESERVATION,
-                ReservationModel.state == ReservationState.SOLD,
             )
             .order_by(
                 ReservationModel.reservation_request_id,
@@ -314,7 +313,7 @@ class SqlAlchemyReservationUnitOfWork(ReservationUnitOfWork):
         ]
         return sorted(
             purchases,
-            key=lambda purchase: (purchase.confirmed_at, str(purchase.id)),
+            key=lambda purchase: (purchase.created_at, str(purchase.id)),
             reverse=True,
         )
 
@@ -359,8 +358,12 @@ def _build_purchase(
 ) -> Purchase:
     first_reservation, first_event, _, _ = rows[0]
     seats = []
-    confirmed_at = first_reservation.updated_at
+    states: set[ReservationState] = set()
+    created_at = first_reservation.created_at
+    updated_at = first_reservation.updated_at
+    expires_at = first_reservation.expires_at
     for reservation, event, seat, tribune in rows:
+        states.add(ReservationState(reservation.state))
         seats.append(
             PurchaseSeat(
                 id=seat.id,
@@ -369,8 +372,15 @@ def _build_purchase(
                 number=seat.seat_number,
             )
         )
-        if reservation.updated_at > confirmed_at:
-            confirmed_at = reservation.updated_at
+        if reservation.created_at < created_at:
+            created_at = reservation.created_at
+        if reservation.updated_at > updated_at:
+            updated_at = reservation.updated_at
+        if expires_at is None and reservation.expires_at is not None:
+            expires_at = reservation.expires_at
+    if len(states) != 1:
+        raise RuntimeError("Reservation rows have inconsistent states.")
+    status = next(iter(states))
     return Purchase(
         id=reservation_id,
         event=PurchaseEvent(
@@ -379,7 +389,16 @@ def _build_purchase(
             starts_at=first_event.starts_at,
         ),
         seats=tuple(seats),
-        confirmed_at=confirmed_at,
+        status=status,
+        created_at=created_at,
+        confirmed_at=(
+            updated_at if status is ReservationState.SOLD else None
+        ),
+        expires_at=(
+            expires_at
+            if status in (ReservationState.HELD, ReservationState.RELEASED)
+            else None
+        ),
     )
 
 

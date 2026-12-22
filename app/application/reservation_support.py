@@ -5,6 +5,7 @@ from datetime import UTC, datetime
 from uuid import UUID
 
 from app.domain.entities.purchase import Purchase
+from app.domain.entities.reservation import ReservationState
 
 
 @dataclass(frozen=True, slots=True)
@@ -57,7 +58,7 @@ def reservation_response_data(
 
 
 def purchase_response_data(purchase: Purchase) -> dict[str, object]:
-    return {
+    data: dict[str, object] = {
         "id": str(purchase.id),
         "event": {
             "id": str(purchase.event.id),
@@ -77,6 +78,11 @@ def purchase_response_data(purchase: Purchase) -> dict[str, object]:
             }
             for seat in purchase.seats
         ],
-        "confirmed_at": isoformat_utc(purchase.confirmed_at),
-        "status": purchase.status,
+        "status": purchase.status.value,
     }
+    if purchase.status is ReservationState.SOLD:
+        if purchase.confirmed_at is not None:
+            data["confirmed_at"] = isoformat_utc(purchase.confirmed_at)
+    elif purchase.expires_at is not None:
+        data["expires_at"] = isoformat_utc(purchase.expires_at)
+    return data

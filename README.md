@@ -17,8 +17,9 @@ requieren `Authorization: Bearer <JWT>`.
 - `POST /v1/purchases` — confirma una reserva vigente como compra simulada.
   Requiere `Idempotency-Key`; devuelve `201` cuando crea la confirmación y
   `200` cuando la reserva ya estaba confirmada.
-- `GET /v1/purchases` — lista exclusivamente las compras confirmadas del usuario
-  autenticado (`200`).
+- `GET /v1/purchases` — lista todas las reservas del usuario autenticado sin
+  filtrar por estado (`200`). Distingue `status: "held"` (incluye `expires_at`),
+  `status: "sold"` (incluye `confirmed_at`) y `status: "released"`.
 
 No se incluyen CRUD de catálogo, consulta de disponibilidad, `GET` de una
 reserva individual, liberación manual, pagos ni proceso periódico de expiración.
@@ -51,7 +52,7 @@ siguen siendo los códigos REST habituales (`201`, `200`, `401`, `404`, `409`,
 autenticación previos conservan su contrato original salvo el `503` de
 dependencias no configuradas, que usa el sobre anterior.
 
-Ejemplos de compra confirmada, sin importe ni moneda:
+Ejemplo de compra confirmada (estado `sold`), sin importe ni moneda:
 
 ```json
 {
@@ -72,10 +73,14 @@ Ejemplos de compra confirmada, sin importe ni moneda:
       }
     ],
     "confirmed_at": "2026-12-22T12:00:00Z",
-    "status": "confirmed"
+    "status": "sold"
   }
 }
 ```
+
+En el listado, una reserva aún vigente usa `status: "held"` y presenta
+`expires_at` en lugar de `confirmed_at`; una reserva liberada usa
+`status: "released"`.
 
 ## Reservas, idempotencia y consistencia
 
@@ -107,9 +112,10 @@ Ejemplos de compra confirmada, sin importe ni moneda:
   evaluar el estado actual. No hay proceso periódico de expiración todavía:
   los holds vencidos se liberan al reservar esos asientos y la confirmación
   rechaza reservas vencidas.
-- La compra se deriva de las filas `reservations` en estado `sold`; su
-  identificador estable es el `reservation_request_id` de la reserva original.
-  No existe una tabla independiente de compras.
+- El listado se deriva de las filas `reservations` de todas las solicitudes
+  `create_reservation` del usuario, sin filtrar por estado; su identificador
+  estable es el `reservation_request_id` de la reserva original. No existe una
+  tabla independiente de compras.
 
 ## Capas y decisiones
 
@@ -188,7 +194,7 @@ carrera entre confirmación y liberación vencida, y consulta de compras. Sin
 `POSTGRES_TEST_DATABASE_URL`, las pruebas de integración se omiten. No uses
 aquí una URL de desarrollo compartida ni de producción.
 
-Estado verificado en la última ejecución local: `38` pruebas pasan con
+Estado verificado en la última ejecución local: `39` pruebas pasan con
 PostgreSQL 18 local. PostgreSQL 15+ es el mínimo documentado; no se ha validado
 la compatibilidad con la versión mínima. No se han ejecutado pruebas de carga
 representativas para el escenario de 200 000 compradores y 40 000 asientos, ni

@@ -1,6 +1,6 @@
 from uuid import UUID
 
-from app.application.ports.reservation import ReservationUnitOfWorkFactory
+from app.application.ports.reservation_ports import ReservationUnitOfWorkFactory
 from app.application.reservation_support import purchase_response_data
 
 

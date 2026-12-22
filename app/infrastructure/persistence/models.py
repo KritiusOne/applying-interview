@@ -19,7 +19,7 @@ from sqlalchemy import (
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
-from app.application.ports.reservation import (
+from app.application.ports.reservation_ports import (
     ReservationRequestOperation,
     ReservationRequestOutcome,
 )

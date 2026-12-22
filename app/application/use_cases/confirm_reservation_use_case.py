@@ -6,7 +6,7 @@ from app.application.exceptions import (
     IdempotencyClaimConflictError,
     IdempotencyConflictError,
 )
-from app.application.ports.reservation import (
+from app.application.ports.reservation_ports import (
     IdempotencyRecord,
     ReservationRequestOperation,
     ReservationUnitOfWorkFactory,

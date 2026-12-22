@@ -1,9 +1,9 @@
 from fastapi import APIRouter, Depends, HTTPException, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
-from app.application.use_cases.authenticate_user import AuthenticateUser
-from app.application.use_cases.get_current_user import GetCurrentUser
-from app.application.use_cases.register_user import RegisterUser
+from app.application.use_cases.authenticate_user_use_case import AuthenticateUser
+from app.application.use_cases.get_current_user_use_case import GetCurrentUser
+from app.application.use_cases.register_user_use_case import RegisterUser
 from app.domain.exceptions.authentication import (
     DuplicateEmailError,
     InvalidCredentialsError,

@@ -4,7 +4,7 @@ from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from app.application.ports.auth import UserRepository
+from app.application.ports.auth_ports import UserRepository
 from app.domain.entities.user import User
 from app.domain.exceptions.authentication import DuplicateEmailError
 from app.infrastructure.persistence.models import UserModel

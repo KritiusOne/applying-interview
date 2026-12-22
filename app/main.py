@@ -8,8 +8,8 @@ from app.application.exceptions import (
     IdempotencyConflictError,
     ServiceUnavailableError,
 )
-from app.application.ports.auth import UserRepository
-from app.application.ports.reservation import ReservationUnitOfWorkFactory
+from app.application.ports.auth_ports import UserRepository
+from app.application.ports.reservation_ports import ReservationUnitOfWorkFactory
 from app.domain.exceptions.authentication import (
     AuthenticationRequiredError,
     InvalidAccessTokenError,
@@ -35,11 +35,11 @@ from app.infrastructure.persistence.database import (
 from app.infrastructure.persistence.reservation_unit_of_work import (
     SqlAlchemyReservationUnitOfWorkFactory,
 )
-from app.infrastructure.security.passwords import Argon2PasswordHasher
-from app.infrastructure.security.tokens import JwtTokenProvider
-from app.presentation.routers.auth import router as auth_router
-from app.presentation.routers.purchases import router as purchases_router
-from app.presentation.routers.reservations import router as reservations_router
+from app.infrastructure.security.argon2_password_hasher import Argon2PasswordHasher
+from app.infrastructure.security.jwt_token_provider import JwtTokenProvider
+from app.presentation.routers.auth_router import router as auth_router
+from app.presentation.routers.purchases_router import router as purchases_router
+from app.presentation.routers.reservations_router import router as reservations_router
 
 _STANDARDIZED_PATH_PREFIXES = ("/v1/reservations", "/v1/purchases")
 

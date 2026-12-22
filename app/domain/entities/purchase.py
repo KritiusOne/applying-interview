@@ -2,6 +2,8 @@ from dataclasses import dataclass
 from datetime import datetime
 from uuid import UUID
 
+from app.domain.entities.reservation import ReservationState
+
 
 @dataclass(frozen=True, slots=True)
 class PurchaseEvent:
@@ -23,5 +25,7 @@ class Purchase:
     id: UUID
     event: PurchaseEvent
     seats: tuple[PurchaseSeat, ...]
-    confirmed_at: datetime
-    status: str = "confirmed"
+    status: ReservationState
+    created_at: datetime
+    confirmed_at: datetime | None = None
+    expires_at: datetime | None = None

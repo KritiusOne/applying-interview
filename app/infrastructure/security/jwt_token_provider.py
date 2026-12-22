@@ -4,7 +4,7 @@ from uuid import UUID
 import jwt
 from jwt.exceptions import InvalidTokenError as JwtInvalidTokenError
 
-from app.application.ports.auth import IssuedToken
+from app.application.ports.auth_ports import IssuedToken
 from app.domain.exceptions.authentication import InvalidTokenError
 from app.infrastructure.config.auth import AuthSettings
 
