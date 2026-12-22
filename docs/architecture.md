@@ -74,6 +74,9 @@ alcance acordado actualmente.
 
 ## Responsabilidades por capa
 
+La decisión de usar un monolito modular con arquitectura limpia por capas está
+registrada en [ADR-0002](./adr/0002-arquitectura-limpia-por-capas.md).
+
 - **Presentation:** routers, esquemas Pydantic, validación de entrada, códigos
   HTTP y traducción de errores. No implementa reglas de negocio.
 - **Application:** casos de uso (registro, login, consulta, reserva, estado y
@@ -117,6 +120,10 @@ La respuesta síncrona no serializa llamadas ni elimina carreras. La exclusión 
 garantiza en PostgreSQL, no con locks en memoria de Lambda. Una cola no sustituye
 esta transacción; solo se valoraría después para trabajo asíncrono con una
 necesidad concreta.
+
+El modelo relacional del inventario por evento está registrado como propuesta
+pendiente de aprobación en [ADR-0001](./adr/0001-modelo-relacional-de-reservas.md).
+El diagrama entidad-relación propuesto está en [data-model.dbml](./data-model.dbml).
 
 ## Carga de diseño
 

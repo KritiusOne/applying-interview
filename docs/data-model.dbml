@@ -1,0 +1,108 @@
+Project ticketing {
+  database_type: 'PostgreSQL'
+  Note: 'Modelo propuesto; las entidades de reservas aún no están implementadas.'
+}
+
+Enum reservation_state {
+  held
+  sold
+  released
+}
+
+Enum request_operation {
+  create_reservation
+  confirm_reservation
+}
+
+Table users {
+  id uuid [pk]
+  email varchar(320) [not null]
+  password_hash varchar(512) [not null]
+  created_at timestamptz [not null]
+
+  Note: 'El modelo actual garantiza el email único con CREATE UNIQUE INDEX uq_users_email_ci ON users (lower(email)).'
+}
+
+Table stadiums {
+  id uuid [pk]
+  name varchar(160) [not null]
+}
+
+Table tribunes {
+  id uuid [pk]
+  stadium_id uuid [not null]
+  name varchar(120) [not null]
+}
+
+Table seats {
+  id uuid [pk]
+  tribune_id uuid [not null]
+  stadium_id uuid [not null]
+  row_label varchar(16) [not null]
+  seat_number int [not null]
+
+  indexes {
+    (tribune_id, row_label, seat_number) [unique, name: 'uq_seats_location']
+  }
+}
+
+Table events {
+  id uuid [pk]
+  stadium_id uuid [not null]
+  name varchar(160) [not null]
+  starts_at timestamptz
+}
+
+Table reservation_requests {
+  id uuid [pk]
+  user_id uuid [not null]
+  operation request_operation [not null]
+  idempotency_key varchar(255) [not null, unique]
+  request_hash text [not null]
+  outcome varchar(32) [not null]
+  response_status int
+  response_payload jsonb
+  event_id uuid
+  target_request_id uuid
+  created_at timestamptz [not null]
+
+  indexes {
+    (id, event_id) [unique, name: 'uq_reservation_requests_id_event']
+  }
+
+  Note: 'idempotency_key es único globalmente entre operaciones exitosas persistidas. Los conflictos por disponibilidad no crean fila; un reintento vuelve a evaluar la solicitud. create_reservation agrupa sus asignaciones y guarda event_id; confirm_reservation guarda target_request_id de la solicitud original. Solo uno de esos campos aplica según operation.'
+}
+
+Table reservations {
+  id uuid [pk]
+  reservation_request_id uuid [not null]
+  event_id uuid [not null]
+  seat_id uuid [not null]
+  state reservation_state [not null]
+  expires_at timestamptz
+  created_at timestamptz [not null]
+  updated_at timestamptz [not null]
+
+  Note: 'Una fila por asiento asignado; conserva el historial al pasar a released. Se crea solo para operaciones create_reservation.'
+}
+
+Ref: tribunes.stadium_id > stadiums.id
+Ref: seats.tribune_id > tribunes.id
+Ref: seats.stadium_id > stadiums.id
+Ref: events.stadium_id > stadiums.id
+Ref: reservation_requests.user_id > users.id
+Ref: reservation_requests.event_id > events.id
+Ref: reservation_requests.target_request_id > reservation_requests.id
+Ref: reservations.event_id > events.id
+Ref: reservations.seat_id > seats.id
+Ref: reservations.(reservation_request_id, event_id) > reservation_requests.(id, event_id)
+
+// Índice único parcial requerido en PostgreSQL; DBML no expresa su predicado:
+// CREATE UNIQUE INDEX uq_reservations_active_event_seat
+//   ON reservations (event_id, seat_id)
+//   WHERE state IN ('held', 'sold');
+
+// CHECK requerido: create_reservation lleva event_id y no target_request_id;
+// confirm_reservation lleva target_request_id y no event_id.
+// seats.stadium_id permite consultar el estadio del asiento directamente.
+// Las FKs individuales no validan que coincidan el estadio del asiento y el evento.
