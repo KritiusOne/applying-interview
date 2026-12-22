@@ -13,15 +13,18 @@ http:
     type: json
     data: |-
       {
-        "email": "fan@example.com",
-        "password": "a-long-example-passphrase"
+        "email": "julio1@gmail.com",
+        "password": "123456123456"
       }
 
 runtime:
   scripts:
     - type: after-response
-      code: |-
-        bru.setVar("accessToken", res.body.access_token);
+      code: bru.setVar("accessToken", res.body.access_token);
 
 settings:
   encodeUrl: true
+  timeout: 0
+  followRedirects: true
+  maxRedirects: 5
+  forwardAuthorizationHeader: true

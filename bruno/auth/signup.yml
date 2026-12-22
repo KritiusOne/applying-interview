@@ -14,7 +14,7 @@ http:
     data: |-
       {
         "email": "julio1@gmail.com",
-        "password": "123456"
+        "password": "123456123456"
       }
 
 runtime:
