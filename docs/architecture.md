@@ -81,11 +81,14 @@ alcance acordado actualmente.
 - **Domain:** entidades, valores e invariantes; no depende de FastAPI, ORM,
   PostgreSQL ni AWS.
 - **Infrastructure de la aplicación:** adaptadores PostgreSQL, hash/JWT,
-  configuración y composición de dependencias. Implementa los puertos internos.
-- **Estado de autenticación:** endpoints y lógica por capas ya están
-  implementados. El ORM SQLAlchemy y la migración Alembic están versionados;
-  falta la composición que inyecte la sesión/repositorio y la clave JWT. Sin
-  esas dependencias, la API responde `503` en vez de simular persistencia.
+  configuración centralizada en un objeto `Settings` y composición de
+  dependencias. Implementa los puertos internos.
+- **Estado de autenticación:** endpoints y lógica por capas están
+  implementados. La composición SQLAlchemy crea sesiones por solicitud a partir
+  de `DATABASE_URL`; Alembic aplica migraciones usando la misma variable. La
+  clave JWT se configura mediante `JWT_SIGNING_KEY`. Si falta configuración, la
+  API responde `503` en las rutas de autenticación en vez de simular
+  persistencia. El flujo de reservas y el despliegue siguen pendientes.
 - **Terraform:** vive fuera del paquete Python en `infra/terraform/`; describe
   recursos y despliegue, no es la capa Infrastructure de la aplicación.
 

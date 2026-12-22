@@ -1,19 +1,29 @@
+from collections.abc import Generator
+
 from fastapi import Depends, HTTPException, Request, status
+from sqlalchemy.orm import Session, sessionmaker
 
 from app.application.ports.auth import PasswordHasher, TokenProvider, UserRepository
 from app.application.use_cases.authenticate_user import AuthenticateUser
 from app.application.use_cases.get_current_user import GetCurrentUser
 from app.application.use_cases.register_user import RegisterUser
+from app.infrastructure.persistence.user_repository import SqlAlchemyUserRepository
 
 
-def get_user_repository(request: Request) -> UserRepository:
+def get_user_repository(request: Request) -> Generator[UserRepository, None, None]:
     repository = request.app.state.user_repository
-    if repository is None:
+    if repository is not None:
+        yield repository
+        return
+
+    session_factory: sessionmaker[Session] | None = request.app.state.session_factory
+    if session_factory is None:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="Authentication persistence is not configured.",
         )
-    return repository
+    with session_factory() as session:
+        yield SqlAlchemyUserRepository(session)
 
 
 def get_password_hasher(request: Request) -> PasswordHasher:

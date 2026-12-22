@@ -106,8 +106,10 @@ evitar la sobreventa cuando coinciden solicitudes, confirmaciones y expiraciones
 
 ## Estado actual
 
-Existe una API mínima con `GET /health`, adaptador Mangum y dependencias en
-`requirements.txt`. Existe el esqueleto de paquetes para las cuatro capas, pero
-PostgreSQL, rutas de negocio, autenticación propia, infraestructura
-Terraform/AWS y pruebas de reservas aún no están implementados. Mantener los
-cambios acotados, revisar el código existente y validar cada cambio relevante.
+La API incluye `GET /health`, adaptador Mangum, signup/login/consulta del usuario
+autenticado y persistencia de usuarios con SQLAlchemy/PostgreSQL configurada por
+`DATABASE_URL`; Alembic versiona el esquema. La integración PostgreSQL requiere
+una base de pruebas explícita. Las rutas de reservas, infraestructura
+Terraform/AWS y pruebas de concurrencia de reservas aún no están implementadas.
+Mantener los cambios acotados, revisar el código existente y validar cada
+cambio relevante.

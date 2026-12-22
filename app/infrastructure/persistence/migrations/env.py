@@ -1,21 +1,28 @@
 from alembic import context
-from sqlalchemy import engine_from_config, pool
+from sqlalchemy import create_engine
+from sqlalchemy.engine import URL
+from sqlalchemy.pool import NullPool
 
+from app.infrastructure.config.config import settings
+from app.infrastructure.config.database import (
+    parse_database_url,
+)
 from app.infrastructure.persistence.models import Base
 
 config = context.config
 target_metadata = Base.metadata
 
 
+def _database_url() -> URL:
+    configured_url = config.attributes.get("database_url")
+    if configured_url is not None:
+        return parse_database_url(configured_url)
+    return settings.require_database_url()
+
+
 def run_migrations_offline() -> None:
-    url = config.get_main_option("sqlalchemy.url")
-    if not url:
-        raise RuntimeError(
-            "No database URL is configured. Configure one only in the "
-            "deployment/migration environment before running Alembic."
-        )
     context.configure(
-        url=url,
+        url=_database_url(),
         target_metadata=target_metadata,
         literal_binds=True,
         dialect_opts={"paramstyle": "named"},
@@ -26,25 +33,18 @@ def run_migrations_offline() -> None:
 
 
 def run_migrations_online() -> None:
-    section = config.get_section(config.config_ini_section) or {}
-    if not section.get("sqlalchemy.url"):
-        raise RuntimeError(
-            "No database URL is configured. Configure one only in the "
-            "deployment/migration environment before running Alembic."
-        )
-    connectable = engine_from_config(
-        section,
-        prefix="sqlalchemy.",
-        poolclass=pool.NullPool,
-    )
-    with connectable.connect() as connection:
-        context.configure(
-            connection=connection,
-            target_metadata=target_metadata,
-            compare_type=True,
-        )
-        with context.begin_transaction():
-            context.run_migrations()
+    engine = create_engine(_database_url(), poolclass=NullPool)
+    try:
+        with engine.connect() as connection:
+            context.configure(
+                connection=connection,
+                target_metadata=target_metadata,
+                compare_type=True,
+            )
+            with context.begin_transaction():
+                context.run_migrations()
+    finally:
+        engine.dispose()
 
 
 if context.is_offline_mode():
