@@ -8,7 +8,11 @@ http:
   url: "{{baseUrl}}/v1/users/me"
   auth:
     type: bearer
-    token: "{{accessToken}}"
+    token: eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiI4NzliZGIzYy01MWUxLTRkZTEtOGYxMS1iZTM5NDA0NmQ1OGMiLCJpYXQiOjE3OTc5Nzk0MTgsImV4cCI6MTc5Nzk4MDMxOH0.yMli2Xable-bprJXCuZ6cfwhRz0PicaPTgvMQwL9Gfc
 
 settings:
   encodeUrl: true
+  timeout: 0
+  followRedirects: true
+  maxRedirects: 5
+  forwardAuthorizationHeader: true

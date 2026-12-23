@@ -24,9 +24,9 @@ http:
 runtime:
   variables:
     - name: accessToken
-      value: eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxNzhhMjM4Ny1jN2VlLTQwZDktYjM2NC0xZDkyMDg5NTkxYzgiLCJpYXQiOjE3OTc5ODA0NzAsImV4cCI6MTc5Nzk4MTM3MH0.0f1lWYCZ-CIICRtUhbaj20G2iFEBNrI9rc2NAeAfGYs
+      value: eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiI4NzliZGIzYy01MWUxLTRkZTEtOGYxMS1iZTM5NDA0NmQ1OGMiLCJpYXQiOjE3OTgwMzM4NDQsImV4cCI6MTc5ODAzNDc0NH0.5DXeK3v19ybSX5tvDK2rQO9B3i2gcfCtZau2DbVSCVo
     - name: reservationId
-      value: 993eab80-3dc8-4977-b192-2742d545d18a
+      value: 1255d2ee-1eef-4351-aa14-15e50fadc1ac
     - name: baseUrl
       value: http://localhost:8000
   scripts:

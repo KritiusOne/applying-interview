@@ -10,7 +10,7 @@ http:
     - name: Content-Type
       value: application/json
     - name: Idempotency-Key
-      value: "reservation-{{$guid}}"
+      value: reservation-{{$guid}}
   body:
     type: json
     data: |-
@@ -20,7 +20,7 @@ http:
       }
   auth:
     type: bearer
-    token: eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxNzhhMjM4Ny1jN2VlLTQwZDktYjM2NC0xZDkyMDg5NTkxYzgiLCJpYXQiOjE3OTc5ODA0NzAsImV4cCI6MTc5Nzk4MTM3MH0.0f1lWYCZ-CIICRtUhbaj20G2iFEBNrI9rc2NAeAfGYs
+    token: eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiI4NzliZGIzYy01MWUxLTRkZTEtOGYxMS1iZTM5NDA0NmQ1OGMiLCJpYXQiOjE3OTgwMzM4NDQsImV4cCI6MTc5ODAzNDc0NH0.5DXeK3v19ybSX5tvDK2rQO9B3i2gcfCtZau2DbVSCVo
 
 runtime:
   variables:
@@ -29,7 +29,7 @@ runtime:
     - name: eventId
       value: 30000000-0000-4000-8000-000000000001
     - name: seatId
-      value: a0000000-0000-4000-8000-000000000001
+      value: b0000000-0000-4000-8000-000000000004
   scripts:
     - type: after-response
       code: bru.setVar("reservationId", res.body.data.id);
