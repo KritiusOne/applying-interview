@@ -18,6 +18,7 @@ from app.application.use_cases.release_expired_reservations_use_case import (
     ReleaseExpiredReservations,
 )
 from app.infrastructure.config.config import Settings
+from app.infrastructure.config.database import DatabasePoolSettings
 from app.infrastructure.config.reservation import ReservationExpirationSettings
 from app.infrastructure.persistence.database import (
     create_database_engine,
@@ -200,6 +201,7 @@ def run_expiration_once(
     *,
     expiration_settings: ReservationExpirationSettings,
     database_url: str | URL | None = None,
+    database_pool_settings: DatabasePoolSettings | None = None,
     unit_of_work_factory: ReservationUnitOfWorkFactory | None = None,
     clock: Callable[[], datetime] = lambda: datetime.now(UTC),
     monotonic: Callable[[], float] = time.monotonic,
@@ -220,7 +222,10 @@ def run_expiration_once(
     if unit_of_work_factory is None:
         if database_url is None:
             raise RuntimeError("DATABASE_URL must be configured.")
-        engine = create_database_engine(database_url)
+        engine = create_database_engine(
+            database_url,
+            pool_settings=database_pool_settings,
+        )
         session_factory = create_session_factory(engine)
         unit_of_work_factory = SqlAlchemyReservationUnitOfWorkFactory(
             session_factory
@@ -264,6 +269,7 @@ def handle_scheduled_event(
     *,
     expiration_settings: ReservationExpirationSettings,
     database_url: str | URL | None = None,
+    database_pool_settings: DatabasePoolSettings | None = None,
     unit_of_work_factory: ReservationUnitOfWorkFactory | None = None,
     clock: Callable[[], datetime] = lambda: datetime.now(UTC),
     monotonic: Callable[[], float] = time.monotonic,
@@ -305,6 +311,7 @@ def handle_scheduled_event(
         return run_expiration_once(
             expiration_settings=expiration_settings,
             database_url=database_url,
+            database_pool_settings=database_pool_settings,
             unit_of_work_factory=unit_of_work_factory,
             clock=clock,
             monotonic=monotonic,
@@ -351,6 +358,7 @@ def handler(
         event,
         expiration_settings=expiration_settings,
         database_url=database_url,
+        database_pool_settings=current_settings.database_pool_settings(),
         logger=LOGGER,
     )
     return result.to_dict()
@@ -383,16 +391,21 @@ def main(argv: list[str] | None = None) -> int:
     if current_settings.database_url is None:
         raise RuntimeError("DATABASE_URL must be configured.")
     database_url = current_settings.database_url.get_secret_value()
+    database_pool_settings = current_settings.database_pool_settings()
 
     if args.once:
         result = run_expiration_once(
             expiration_settings=expiration_settings,
             database_url=database_url,
+            database_pool_settings=database_pool_settings,
             logger=LOGGER,
         )
         return 1 if result.outcome is ExpirationRunOutcome.FAILED else 0
 
-    engine = create_database_engine(database_url)
+    engine = create_database_engine(
+        database_url,
+        pool_settings=database_pool_settings,
+    )
     try:
         session_factory: sessionmaker[Session] = create_session_factory(engine)
         unit_of_work_factory = SqlAlchemyReservationUnitOfWorkFactory(

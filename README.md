@@ -5,6 +5,10 @@ autenticación con JWT, reserva temporal de asientos, confirmación simulada de
 compra (sin pasarela de pago), consulta de compras del usuario autenticado y un
 job de segundo plano que libera reservas vencidas.
 
+El despliegue AWS está definido en Terraform bajo `infra/terraform/` (API Gateway
+HTTP API + Lambda de la API y EventBridge Scheduler + Lambda del job), pero
+todavía no se ha aplicado en una cuenta AWS ni se ha publicado una URL.
+
 ## Endpoints
 
 Todas las rutas de negocio están versionadas bajo `/v1` y las protegidas
@@ -151,6 +155,7 @@ La aplicación carga automáticamente `.env` desde el directorio actual. Copia
 variables de reserva y del job de expiración son opcionales:
 
 ```env
+DOCS_ENABLED=true
 RESERVATION_TTL_SECONDS=600
 MAX_SEATS_PER_RESERVATION=6
 RESERVATION_EXPIRATION_ENABLED=false
@@ -158,20 +163,37 @@ RESERVATION_EXPIRATION_INTERVAL_SECONDS=60
 RESERVATION_EXPIRATION_BATCH_SIZE=1000
 RESERVATION_EXPIRATION_MAX_BATCHES=10
 # RESERVATION_EXPIRATION_MAX_RUN_SECONDS=
+DATABASE_POOL_SIZE=5
+DATABASE_POOL_MAX_OVERFLOW=10
+DATABASE_POOL_TIMEOUT_SECONDS=30
+DATABASE_POOL_RECYCLE_SECONDS=300
 ```
 
-El job está deshabilitado por defecto. `RESERVATION_EXPIRATION_INTERVAL_SECONDS`
-debe ser un entero positivo (1..86400), `RESERVATION_EXPIRATION_BATCH_SIZE`
-(1..10000), `RESERVATION_EXPIRATION_MAX_BATCHES` (1..1000) y, si se informa,
+`DOCS_ENABLED=false` desactiva `/docs`, `/redoc` y `/openapi.json` sin afectar
+`/health` ni las rutas de negocio. El job está deshabilitado por defecto.
+`RESERVATION_EXPIRATION_INTERVAL_SECONDS` debe ser un entero positivo
+(1..86400), `RESERVATION_EXPIRATION_BATCH_SIZE` (1..10000),
+`RESERVATION_EXPIRATION_MAX_BATCHES` (1..1000) y, si se informa,
 `RESERVATION_EXPIRATION_MAX_RUN_SECONDS` (1..86400). El booleano solo acepta
 `true`/`false`; un valor inválido impide el arranque. El límite de duración se
 comprueba antes de iniciar cada lote, no aborta un lote en curso, y si se omite
 no limita la duración.
 
+El pool de SQLAlchemy se configura explícitamente con `DATABASE_POOL_SIZE`
+(1..20), `DATABASE_POOL_MAX_OVERFLOW` (0..20),
+`DATABASE_POOL_TIMEOUT_SECONDS` (1..300) y `DATABASE_POOL_RECYCLE_SECONDS`
+(1..86400); `create_database_engine` aplica esos valores. Los valores locales
+por defecto son `5/10/30/300`. En AWS, Terraform fija explícitamente
+`1/0/10/300` por entorno de ejecución Lambda para acotar conexiones; el
+dimensionamiento según `max_connections` de PostgreSQL y pruebas de carga sigue
+pendiente y podría requerir RDS Proxy u otro pooler.
+
 `DATABASE_URL` debe usar el driver `postgresql+psycopg` y `JWT_SIGNING_KEY`
-debe contener al menos 32 bytes. No guardes valores reales en el repositorio.
-En producción, configura secretos mediante el mecanismo de secretos del entorno
-de despliegue.
+debe contener al menos 32 bytes. En AWS, que no crea la base en esta iteración,
+`DATABASE_URL` debe incluir TLS (`sslmode=require`, `verify-ca` o
+`verify-full`), tal como valida Terraform. No guardes valores reales en el
+repositorio. En producción, configura secretos mediante el mecanismo de
+secretos del entorno de despliegue.
 
 Aplicar migraciones (incluidas `0003_scope_idempotency_key` y
 `0004_expiration_index`) y arrancar la API:
@@ -212,20 +234,114 @@ fallo revierte el lote en curso, detiene la ejecución y deja registrado un
 código normalizado; los lotes ya confirmados son recuperables al reintentar.
 
 Para AWS, el punto de entrada Lambda es
-`app.infrastructure.jobs.release_expired_reservations.handler`, pensado para
-EventBridge con cadencia base de un minuto. En ese modo el handler omite de
-forma determinista las invocaciones que no cruzan un múltiplo de
-`RESERVATION_EXPIRATION_INTERVAL_SECONDS` según el `time` del evento; el
-intervalo efectivo mínimo es un minuto y los intervalos mayores deberían ser
-múltiplos de esa cadencia. El timeout de Lambda debe ser mayor que el límite de
-duración configurado. La infraestructura Terraform/EventBridge/Lambda sigue
-pendiente; no se ha desplegado.
+`app.infrastructure.jobs.release_expired_reservations.handler`, invocado por
+EventBridge Scheduler con cadencia base de un minuto y sin `input` personalizado.
+El evento estándar incluye `time` en UTC; el handler omite de forma determinista
+las invocaciones que no cruzan un múltiplo de
+`RESERVATION_EXPIRATION_INTERVAL_SECONDS`. El intervalo efectivo mínimo es un
+minuto; por encima de 60 segundos debe ser múltiplo de 60. Terraform fija el
+timeout de la Lambda del job por encima de
+`RESERVATION_EXPIRATION_MAX_RUN_SECONDS` y lo mantiene por debajo de la cadencia
+de 60 segundos para evitar solapamientos por defecto. La infraestructura está
+definida en Terraform, pero no se ha aplicado ni desplegado todavía.
 
 La documentación OpenAPI se publica automáticamente en `/docs`. La colección
 Bruno de autenticación está en [`bruno/auth`](./bruno/auth); las de reservas y
 compras están en [`bruno/reservations`](./bruno/reservations) y
 [`bruno/purchases`](./bruno/purchases). Abre cada colección en Bruno y usa el
 entorno `Local` para apuntar a `http://localhost:8000`.
+
+## Despliegue en AWS con Terraform (definido, no aplicado)
+
+La configuración Terraform está en [`infra/terraform`](./infra/terraform) y
+declara, sin módulos ni recursos fuera del alcance acordado:
+
+- **API:** API Gateway HTTP API con stage `$default`, ruta proxy `ANY /{proxy+}`
+  (cubre `/health`, `/docs` y `/v1/...`) e integración `AWS_PROXY` hacia la
+  Lambda `app.main.handler`.
+- **Job:** Lambda con handler
+  `app.infrastructure.jobs.release_expired_reservations.handler` y EventBridge
+  Scheduler `rate(1 minute)` con grupo `default`, destino Lambda sin `input`
+  personalizado y sin reintentos automáticos (`maximum_retry_attempts = 0`).
+- **IAM y logs:** roles de ejecución solo con permisos de logs sobre sus grupos
+  (`logs:CreateLogStream` y `logs:PutLogEvents`), retención configurable y
+  `AWS_LAMBDA_LOG_LEVEL=INFO`/`AWS_LAMBDA_LOG_FORMAT=Text`. El rol del Scheduler
+  solo puede invocar la Lambda del job. Los access logs de API Gateway usan un
+  formato JSON acotado sin cabeceras `Authorization` ni cuerpos.
+- **Alarmas básicas:** errores, throttling y duración p95 de la Lambda API;
+  `5xx` y `429` de API Gateway (las 429 se derivan de los access logs con un
+  metric filter). Las alarmas publican en un tema SNS con suscripción de correo
+  opcional (`alarm_email`). Alarmas y reintentos automáticos del job quedan para
+  la siguiente iteración.
+- **Secretos y configuración:** `database_url` y `jwt_signing_key` son variables
+  Terraform `sensitive = true` que se pasan como variables de entorno de Lambda;
+  la Lambda del job solo recibe `DATABASE_URL`, nunca la clave JWT. Se pasan
+  como `TF_VAR_database_url`/`TF_VAR_jwt_signing_key` o desde el gestor de
+  secretos del CI, nunca versionadas; sus valores persisten en el estado y en
+  los planes, que deben protegerse. No se crean Secrets Manager, VPC, NAT, SQS ni
+  DLQ en esta iteración, ni `database.tf`: PostgreSQL administrado y su endpoint
+  TLS se eligen fuera de este Terraform.
+- **Pooling:** Terraform configura explícitamente
+  `DATABASE_POOL_SIZE=1`, `DATABASE_POOL_MAX_OVERFLOW=0`,
+  `DATABASE_POOL_TIMEOUT_SECONDS=10` y `DATABASE_POOL_RECYCLE_SECONDS=300` (por
+  defecto) en ambas Lambdas; son variables ajustables antes de producción.
+- **Versiones:** Terraform `1.17.3` y provider `hashicorp/aws` `6.75.0` fijados
+  en `versions.tf` y `.terraform.lock.hcl`; runtime Lambda objetivo
+  `python3.15` (documentación AWS consultada) y arquitectura `x86_64` por
+  defecto. `backend.tf.example` muestra un backend S3 cifrado con bloqueo nativo
+  para cuando se cree el bucket por separado.
+
+### Construir el artefacto Lambda
+
+El artefacto Linux se genera con el lockfile
+[`requirements.lambda.lock`](./requirements.lambda.lock) sin reutilizar `.venv`
+ni incluir `.env`, tests, `.git`, `ai/` o secretos:
+
+```powershell
+.\.venv\Scripts\python.exe scripts\build_lambda_package.py
+```
+
+El comando anterior produce `build/lambda.zip` (ignorado por git) con las
+dependencias binarias `cp315`/`manylinux` para `x86_64`; usa
+`--architecture arm64` si se elige esa arquitectura en Terraform. El paquete
+generado se validó localmente por contenido, tamaño y hash, pero no se ejecutó
+dentro de una Lambda AWS. El empaquetado de `.venv` de Windows no es compatible
+con Lambda.
+
+### Aplicar y verificar (pendiente de credenciales y decisiones)
+
+Los comandos siguientes son el flujo previsto; `terraform init`, `fmt` y
+`validate` sí se ejecutaron localmente, pero `plan` y `apply` no se ejecutaron
+por falta de credenciales/cuenta AWS y de las decisiones pendientes (región,
+perfil/cuenta, proveedor PostgreSQL administrado con endpoint TLS, arquitectura
+y backend de estado). No hay recursos AWS creados ni URL publicada.
+
+```powershell
+Set-Location .\infra\terraform
+Copy-Item .\environments\dev.tfvars.example .\dev.tfvars
+# En la sesión/CI: autenticar AWS por SSO o rol temporal y definir
+# TF_VAR_database_url y TF_VAR_jwt_signing_key sin escribirlos en archivos.
+terraform init
+terraform fmt -check
+terraform validate
+terraform plan -var-file="dev.tfvars" -out="dev.tfplan"
+terraform apply "dev.tfplan"
+```
+
+Antes de dar por lista la API, aplicar las migraciones Alembic explícitamente
+desde el entorno local/CI autorizado con la misma `DATABASE_URL`:
+
+```powershell
+.\.venv\Scripts\alembic.exe upgrade head
+.\.venv\Scripts\alembic.exe current
+```
+
+`GET /health` solo confirma que la aplicación arrancó; no es una prueba de
+readiness ni de conectividad a PostgreSQL. `api_url` y `health_url` son outputs
+no sensibles. Revisar el plan y los costos antes de aprobar un `apply`; no
+compartir planes guardados (`*.tfplan`) ni el estado porque contienen los
+valores de entorno de las Lambdas. La evidencia local y los pendientes están en
+[`ai/infraestructure/implementation-notes.md`](./ai/infraestructure/implementation-notes.md).
 
 ## Pruebas y límites actuales
 
@@ -250,18 +366,26 @@ confirmación/job y liberación/inserción del mismo asiento). Sin
 `POSTGRES_TEST_DATABASE_URL`, las pruebas de integración se omiten. No uses aquí
 una URL de desarrollo compartida ni de producción.
 
-Estado verificado en la última ejecución local: `76` pruebas pasan con
-PostgreSQL 18 local. PostgreSQL 15+ es el mínimo documentado; no se ha validado
-la compatibilidad con la versión mínima. No se han ejecutado pruebas de carga
+Estado verificado en la última ejecución local: `82` pruebas pasan con Python
+`3.15.3` y PostgreSQL `18.7` local. La suite incluye las pruebas nuevas de
+configuración de pooling, `DOCS_ENABLED` y el límite de lotes de expiración. La
+configuración Terraform pasó `terraform fmt -check` y `terraform validate` con
+Terraform `1.17.3`/provider AWS `6.75.0`, y `build/lambda.zip` se construyó y
+verificó localmente; no se ejecutó `terraform plan`, `terraform apply` ni se
+desplegó en AWS. PostgreSQL 15+ es el mínimo documentado; no se ha validado la
+compatibilidad con la versión mínima. No se han ejecutado pruebas de carga
 representativas para el escenario de 200 000 compradores y 40 000 asientos, ni
 se ha desplegado la API en Lambda/API Gateway ni el job en EventBridge/Lambda.
-Terraform/AWS sigue pendiente. La precarga de catálogo, la política de
-retención de claves idempotentes y los pagos reales quedan fuera de este
-alcance.
+Terraform/AWS queda implementado en código y validado localmente, pero pendiente
+de aplicar. La precarga de catálogo, la política de retención de claves
+idempotentes y los pagos reales quedan fuera de este alcance.
 
 La arquitectura y sus decisiones globales están en
 [`docs/architecture.md`](./docs/architecture.md); el modelo de datos en
 [`docs/data-model.dbml`](./docs/data-model.dbml); el plan y sus decisiones en
 [`ai/reservations/plan.md`](./ai/reservations/plan.md),
 [`ai/reservations/expiration-job-plan.md`](./ai/reservations/expiration-job-plan.md)
-y [`ai/reservations/implementation-notes.md`](./ai/reservations/implementation-notes.md).
+y [`ai/reservations/implementation-notes.md`](./ai/reservations/implementation-notes.md);
+el plan de despliegue y su evidencia local en
+[`ai/infraestructure/plan.md`](./ai/infraestructure/plan.md) y
+[`ai/infraestructure/implementation-notes.md`](./ai/infraestructure/implementation-notes.md).

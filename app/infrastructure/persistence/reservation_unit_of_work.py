@@ -195,17 +195,21 @@ class SqlAlchemyReservationUnitOfWork(ReservationUnitOfWork):
         self, *, now: datetime, limit: int
     ) -> int:
         session = self._require_session()
+        # Materialize the locked, limited batch before updating. With an IN
+        # subquery, PostgreSQL 18 planned a semi-join that updated every
+        # expired row instead of respecting LIMIT.
         expired_ids = (
-            select(ReservationModel.id)
+            select(ReservationModel.id.label("id"))
             .where(*_expired_held_conditions(now))
             .order_by(ReservationModel.expires_at, ReservationModel.id)
             .limit(limit)
             .with_for_update(skip_locked=True)
+            .cte("expired_reservations")
         )
         result = session.execute(
             sql_update(ReservationModel)
             .where(
-                ReservationModel.id.in_(expired_ids),
+                ReservationModel.id.in_(select(expired_ids.c.id)),
                 *_expired_held_conditions(now),
             )
             .values(state=ReservationState.RELEASED, updated_at=now)

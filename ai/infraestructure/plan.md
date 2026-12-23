@@ -12,10 +12,33 @@ administrado accesible por TLS y sin VPC/NAT propios. El endurecimiento de red,
 el reintento automático del job y sus métricas dedicadas quedan para una
 iteración posterior.
 
-Este documento es un plan, no evidencia de infraestructura desplegada. En el
-estado actual no existe `infra/terraform/`; no se han creado recursos AWS ni se
-ha publicado una URL. La [arquitectura general](../../docs/architecture.md) y el
-[README](../../README.md) también registran estas tareas como pendientes.
+Este documento partió como plan y ahora registra el estado de su implementación
+local. `infra/terraform/`, el empaquetado Linux y la configuración de pooling ya
+existen y pasaron `terraform fmt -check`, `terraform validate` y la suite local de
+pruebas. No se ejecutó `terraform plan` ni `terraform apply`, no se crearon
+recursos AWS ni se publicó una URL. La [arquitectura general](../../docs/architecture.md),
+el [README](../../README.md) y la [evidencia de implementación](./implementation-notes.md)
+registran el estado real y los pendientes.
+
+## Estado de implementación local (2026-12-23)
+
+- Terraform en `infra/terraform/` define API Gateway HTTP API (stage `$default`,
+  ruta proxy), Lambda API `app.main.handler`, Lambda del job
+  `app.infrastructure.jobs.release_expired_reservations.handler`, EventBridge
+  Scheduler `rate(1 minute)` sin `input`, permisos IAM de solo logs, grupos de
+  logs con retención y nivel INFO, y alarmas básicas de Lambda API y API Gateway.
+- El pool SQLAlchemy se configura explícitamente con `DATABASE_POOL_SIZE`,
+  `DATABASE_POOL_MAX_OVERFLOW`, `DATABASE_POOL_TIMEOUT_SECONDS` y
+  `DATABASE_POOL_RECYCLE_SECONDS`; Terraform fija valores pequeños por Lambda y
+  `Settings` los expone en local. `DOCS_ENABLED` permite ocultar la documentación
+  interactiva.
+- El paquete Linux reproducible se construye con
+  `scripts/build_lambda_package.py` y `requirements.lambda.lock` (CPython 3.15,
+  wheels manylinux); excluye `.env`, `.venv`, tests, `.git`, `ai/` y secretos.
+- `terraform init`, `terraform fmt -check` y `terraform validate` pasaron con
+  Terraform `1.17.3` y provider AWS `6.75.0` (`.terraform.lock.hcl` versionado);
+  no se ejecutaron `terraform plan`/`apply` por falta de credenciales y decisiones
+  de AWS/PostgreSQL/estado remoto. Ver [implementation-notes.md](./implementation-notes.md).
 
 ## Objetivos y decisiones
 
@@ -245,23 +268,28 @@ infra/terraform/
   lambda.tf
   api_gateway.tf
   scheduler.tf
-  networking.tf          # opcional para la primera iteración; sin VPC/NAT
-  database.tf            # solo tras decidir el servicio PostgreSQL
+  alarms.tf
+  backend.tf.example
+  .terraform.lock.hcl
   environments/
     dev.tfvars.example     # solo valores no sensibles
+requirements.lambda.lock
+scripts/build_lambda_package.py
 ```
 
-La estructura es una propuesta para mantener juntos los recursos relacionados;
-se puede simplificar si la primera iteración tiene pocos recursos. No crear
-módulos por anticipado sin una necesidad de reutilización.
+La estructura implementada mantiene juntos los recursos relacionados y no crea
+módulos innecesarios. `networking.tf` y `database.tf` no se crearon por la
+decisión acordada de no aprovisionar VPC/NAT ni PostgreSQL en esta iteración;
+`alarms.tf` y `backend.tf.example` se añadieron para las alarmas básicas y para
+documentar un backend remoto cifrado que debe prepararse aparte.
 
-El artefacto de Python debe construirse como parte del proceso de despliegue
-antes de aplicar los recursos que publican las Lambdas. La estrategia de
-empaquetado (zip reproducible o imagen) se decide según el soporte de Python
-3.15+ en Lambda, las dependencias y sus límites, y debe producir un artefacto
-compatible con Lambda. Construir con un entorno Linux acorde al runtime y la
-arquitectura elegida; excluir `.env`, `.venv`, tests, `.git`, `ai/` y cualquier
-secreto del paquete.
+El artefacto Python se construye como paso previo al despliegue con
+`scripts/build_lambda_package.py`: produce un zip reproducible para Linux
+(CPython 3.15, wheels manylinux `x86_64` por defecto y soporte `arm64`) usando
+`requirements.lambda.lock`, sin `.env`, `.venv`, tests, `.git`, `ai/` ni
+secretos. El zip generado (`build/lambda.zip`) está ignorado por git y se
+verificó localmente por contenido, tamaño y hash; no se ejecutó dentro de una
+Lambda AWS.
 
 ## Secuencia de implementación y despliegue
 
@@ -300,8 +328,9 @@ secreto del paquete.
     pendientes. El escenario de 200 000 compradores en diez minutos no es una
     capacidad probada.
 
-Comandos de referencia una vez creados los archivos Terraform (no ejecutables
-en el estado actual del repositorio):
+Comandos de referencia para aplicar el despliegue cuando existan credenciales AWS
+y se cierren las decisiones pendientes. `init`, `fmt` y `validate` ya se
+ejecutaron localmente; `plan` y `apply` no se ejecutaron:
 
 ```powershell
 Set-Location .\infra\terraform

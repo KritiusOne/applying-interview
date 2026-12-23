@@ -2,7 +2,10 @@ from pydantic import Field, SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 from sqlalchemy.engine import URL
 
-from app.infrastructure.config.database import parse_database_url
+from app.infrastructure.config.database import (
+    DatabasePoolSettings,
+    parse_database_url,
+)
 
 
 class Settings(BaseSettings):
@@ -15,6 +18,13 @@ class Settings(BaseSettings):
 
     database_url: SecretStr | None = None
     jwt_signing_key: SecretStr | None = None
+    docs_enabled: bool = True
+    database_pool_size: int = Field(default=5, ge=1, le=20)
+    database_pool_max_overflow: int = Field(default=10, ge=0, le=20)
+    database_pool_timeout_seconds: int = Field(default=30, ge=1, le=300)
+    database_pool_recycle_seconds: int = Field(
+        default=300, ge=1, le=86_400
+    )
     access_token_ttl_seconds: int = Field(default=900, ge=1, le=86_400)
     reservation_ttl_seconds: int = Field(default=600, ge=1, le=86_400)
     max_seats_per_reservation: int = Field(default=6, ge=1, le=6)
@@ -66,6 +76,14 @@ class Settings(BaseSettings):
         if self.database_url is None:
             raise RuntimeError("DATABASE_URL must be configured.")
         return parse_database_url(self.database_url.get_secret_value())
+
+    def database_pool_settings(self) -> DatabasePoolSettings:
+        return DatabasePoolSettings(
+            pool_size=self.database_pool_size,
+            max_overflow=self.database_pool_max_overflow,
+            pool_timeout_seconds=self.database_pool_timeout_seconds,
+            pool_recycle_seconds=self.database_pool_recycle_seconds,
+        )
 
 
 settings = Settings()

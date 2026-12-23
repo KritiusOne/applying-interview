@@ -1,0 +1,42 @@
+# Non-sensitive example values for the dev environment.
+# Copy to dev.tfvars and adjust as needed; dev.tfvars is ignored by git.
+# NEVER add database_url or jwt_signing_key here. Provide them through
+# TF_VAR_database_url / TF_VAR_jwt_signing_key or the CI secret store.
+
+aws_region  = "us-east-1"
+environment = "dev"
+project_name = "ticketing"
+
+# Built by scripts/build_lambda_package.py relative to the repo root.
+lambda_artifact_path = "../../build/lambda.zip"
+
+lambda_runtime      = "python3.15"
+lambda_architecture = "x86_64"
+docs_enabled        = true
+
+access_token_ttl_seconds   = 900
+reservation_ttl_seconds    = 600
+max_seats_per_reservation  = 6
+
+# Explicit SQLAlchemy pool per Lambda execution environment.
+# Start small and size against PostgreSQL max_connections; consider a pooler
+# such as RDS Proxy before increasing concurrency in production.
+database_pool_size             = 1
+database_pool_max_overflow     = 0
+database_pool_timeout_seconds  = 10
+database_pool_recycle_seconds  = 300
+
+api_lambda_timeout_seconds = 25
+api_lambda_memory_mb       = 512
+
+reservation_expiration_enabled              = true
+reservation_expiration_interval_seconds     = 60
+reservation_expiration_batch_size           = 1000
+reservation_expiration_max_batches          = 10
+reservation_expiration_max_run_seconds      = 20
+job_lambda_timeout_seconds                  = 45
+job_lambda_memory_mb                        = 512
+scheduler_enabled                           = true
+
+log_retention_days = 14
+alarm_email        = null

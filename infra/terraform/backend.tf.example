@@ -1,0 +1,17 @@
+# Copy this file to backend.tf (or pass equivalent -backend-config values)
+# after bootstrapping a dedicated S3 bucket outside this configuration.
+# The bucket must enable versioning, encryption at rest and restricted access;
+# the Terraform state contains sensitive Lambda environment values.
+#
+# Terraform 1.17 uses the S3 native lock file (use_lockfile = true).
+# Use a distinct key per environment (for example dev and prod) and never
+# share state or saved plans between environments.
+terraform {
+  backend "s3" {
+    bucket       = "REPLACE_WITH_VERSIONED_ENCRYPTED_STATE_BUCKET"
+    key          = "ticketing/dev/terraform.tfstate"
+    region       = "us-east-1"
+    encrypt      = true
+    use_lockfile = true
+  }
+}

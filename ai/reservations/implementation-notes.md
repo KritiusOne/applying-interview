@@ -43,7 +43,8 @@ un job en segundo plano fuera de las rutas HTTP.
   decide de forma determinista según el `time` del evento programado y una
   cadencia base de 60 s si la invocación cruza un múltiplo del intervalo; el
   intervalo efectivo mínimo es 60 s. El worker local duerme directamente el
-  intervalo configurado. Terraform/EventBridge/Lambda siguen pendientes.
+  intervalo configurado. Terraform define EventBridge Scheduler y la Lambda del
+  job, pero no se han desplegado.
 - **Concurrencia y recuperación:** cada lote es una transacción separada;
   `SKIP LOCKED` permite que dos ejecuciones procesen filas distintas sin
   bloquearse, y la condición de estado/vencimiento evita liberar dos veces la
@@ -70,7 +71,8 @@ Comandos ejecutados y resultados reales:
 .\.venv\Scripts\python.exe -m unittest tests.test_postgres_expiration_job_integration -v
 ```
 
-Resultado: `Ran 10 tests in 5.814s` — `OK`. Cubre liberación solo de holds
+Resultado (última ejecución tras el cambio de CTE): `Ran 10 tests in 20.459s`
+— `OK`. Cubre liberación solo de holds
 vencidos (límite `expires_at <= now`), `sold` intacta, holds futuros y sin
 `expires_at` intactos, 1 500 filas con lotes de 1 000 y límite de lotes,
 reintentos idempotentes, deshabilitado/habilitado, configuración desde entorno
@@ -83,8 +85,10 @@ confirmación/job y liberación/inserción concurrente del mismo asiento.
 .\.venv\Scripts\python.exe -m unittest discover -s tests -v
 ```
 
-Resultado: `Ran 76 tests in 17.062s` — `OK` (incluye las 10 de integración del
-job y las suites previas).
+Resultado de la última suite completa: `Ran 82 tests in 24.668s` — `OK`
+(incluye las 10 de integración del job, las nuevas pruebas de pooling y
+`DOCS_ENABLED`, y las suites previas). Detalle de la validación de despliegue en
+[`../infraestructure/implementation-notes.md`](../infraestructure/implementation-notes.md).
 
 ```powershell
 .\.venv\Scripts\python.exe -m app.infrastructure.jobs.release_expired_reservations --once
@@ -121,7 +125,10 @@ job periódico de expiración:
 - job de expiración fuera de HTTP (`app.infrastructure.jobs.release_expired_reservations`)
 
 No se ha desplegado en AWS/Lambda/EventBridge ni se han ejecutado pruebas de
-carga. No hay pasarela de pago; la infraestructura Terraform sigue pendiente.
+carga. La infraestructura Terraform está definida y validada localmente
+(`terraform fmt -check`/`terraform validate`), pero no se ha ejecutado
+`terraform plan`/`apply`; ver
+[`../infraestructure/implementation-notes.md`](../infraestructure/implementation-notes.md).
 
 ## Actualización: `GET /v1/purchases` sin filtro de estado
 
@@ -247,11 +254,31 @@ Correcciones registradas durante la validación:
    transición condicionada y la prueba se ajustó para admitir ambos códigos,
    verificando que la fila termina `released` y nunca `sold`.
 
+## Actualización: límite de lotes y despliegue (2026-12-23)
+
+- Al validar el despliegue con PostgreSQL 18.7, la prueba de 1 500 reservas con
+  lote de 1 000 liberó 1 500 filas en lugar de 1 000. Se comprobó con SQL directo
+  que la forma `UPDATE ... WHERE id IN (SELECT ... LIMIT 1000 FOR UPDATE SKIP
+  LOCKED)` actualizaba todas las filas vencidas en ese plan de PostgreSQL 18.7,
+  mientras la variante CTE respetaba el límite. `release_expired_reservations`
+  pasó a usar una CTE `expired_reservations` con `LIMIT` y
+  `FOR UPDATE SKIP LOCKED` antes del `UPDATE`; la prueba y la suite completa de
+  82 pruebas pasaron (`Ran 82 tests in 24.668s — OK`).
+- Se añadió configuración explícita de pooling SQLAlchemy
+  (`DATABASE_POOL_SIZE`, `DATABASE_POOL_MAX_OVERFLOW`,
+  `DATABASE_POOL_TIMEOUT_SECONDS`, `DATABASE_POOL_RECYCLE_SECONDS`), con
+  `5/10/30/300` local y `1/0/10/300` en Terraform por Lambda, y `DOCS_ENABLED`.
+- La evidencia del despliegue Terraform, empaquetado y pruebas está en
+  [`../infraestructure/implementation-notes.md`](../infraestructure/implementation-notes.md).
+
 ## Pendientes no implementados
 
-- Terraform/AWS, despliegue en Lambda/API Gateway y URL compartible.
-- Conectar el handler del job a EventBridge/Lambda en Terraform y validar el
-  timeout de Lambda frente a `RESERVATION_EXPIRATION_MAX_RUN_SECONDS`.
+- Aplicar Terraform/AWS, desplegar en Lambda/API Gateway y EventBridge
+  Scheduler, y publicar una URL compartible; la definición ya existe y está
+  validada localmente, pero no aplicada.
+- Validar en AWS el handler del job, el timeout de Lambda frente a
+  `RESERVATION_EXPIRATION_MAX_RUN_SECONDS` y los permisos/secretos configurados
+  por Terraform.
 - Pre carga/importación de catálogo de estadios, tribunas, asientos y eventos.
 - Política de retención/limpieza de claves idempotentes.
 - Precios, moneda y pasarela de pago.

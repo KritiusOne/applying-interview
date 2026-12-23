@@ -3,21 +3,30 @@
 ## Alcance y estado
 
 Diseño lógico de la API de reservas. El alcance actual es el backend; no se
-planifica implementar un frontend. Esta propuesta no representa recursos
-desplegados ni una topología AWS cerrada. El servicio concreto de PostgreSQL y
-el despliegue del planificador de expiraciones siguen pendientes.
+planifica implementar un frontend. La infraestructura AWS está definida con
+Terraform en `infra/terraform/`, pero no se ha aplicado ni desplegado todavía; el
+servicio concreto de PostgreSQL administrado y su endpoint TLS siguen por
+decidir.
 
 En código están implementados autenticación (signup/login/consulta), reserva
 temporal de uno o varios asientos, confirmación simulada de compra, consulta de
 compras del usuario autenticado y un job de expiración periódica por lotes fuera
-de las rutas HTTP. La precarga de catálogo, el despliegue (incluido el
-planificador AWS) y las pruebas de carga siguen pendientes.
+de las rutas HTTP. Terraform define API Gateway HTTP API, las dos Lambdas,
+EventBridge Scheduler, permisos, logs y alarmas básicas. La precarga de catálogo,
+la aplicación real en AWS, la URL pública y las pruebas de carga siguen
+pendientes.
 
 ## Stack y alcance funcional
 
-- Python 3.12+, FastAPI, Pydantic v2 y Mangum.
-- PostgreSQL 15+ como fuente de verdad y Terraform como IaC elegido.
-- Objetivo de despliegue: API Gateway + Lambda; no está desplegado todavía.
+- Python 3.12+, FastAPI, Pydantic v2 y Mangum. El runtime objetivo de Lambda es
+  Python 3.15 (`python3.15`, confirmado en la documentación de AWS) y el entorno
+  local verificado es Python 3.15.3.
+- PostgreSQL administrado como fuente de verdad; mínimo documentado 15+, objetivo
+  18 y entorno local de pruebas PostgreSQL 18.7.
+- Terraform `1.17.3` con provider `hashicorp/aws` `6.75.0` como IaC en
+  `infra/terraform/`; sin VPC/NAT, Secrets Manager, SQS ni DLQ en esta iteración.
+- Objetivo de despliegue: API Gateway HTTP API + Lambda y EventBridge Scheduler +
+  Lambda del job; definido en Terraform y validado localmente, no desplegado.
 - El alcance funcional previsto incluye registro/login propio con JWT,
   disponibilidad, reservas temporales, consulta de estado y expiración. No hay
   integración de pago ni SQS en el alcance actual.
@@ -27,12 +36,12 @@ planificador AWS) y las pruebas de carga siguen pendientes.
 ```mermaid
 flowchart LR
     caller[Consumidor externo de la API<br/>cliente no especificado]
-    gateway[API Gateway<br/>objetivo de despliegue]
-    api[Lambda API<br/>FastAPI + Mangum]
-    db[(PostgreSQL<br/>servicio administrado por decidir)]
-    timer[Planificador de expiraciones<br/>EventBridge o worker local]
-    worker[Job de expiración<br/>proceso fuera de HTTP]
-    tf[Terraform<br/>infra/terraform]
+    gateway[API Gateway HTTP API<br/>stage $default, ruta proxy]
+    api[Lambda API<br/>FastAPI + Mangum<br/>app.main.handler]
+    db[(PostgreSQL administrado<br/>servicio por decidir<br/>conexión TLS)]
+    scheduler[EventBridge Scheduler<br/>rate(1 minute), sin input]
+    worker[Lambda del job de expiración<br/>handler de release_expired_reservations]
+    tf[Terraform<br/>infra/terraform — no aplicado]
 
     subgraph app[Aplicación FastAPI — monolito modular]
         presentation[Presentation<br/>routers, esquemas, validación HTTP]
@@ -52,14 +61,22 @@ flowchart LR
     api --> presentation
     infrastructure --> db
 
-    timer -. invoca periódicamente .-> worker
+    scheduler -->|evento estándar con time UTC| worker
     worker --> application
+    worker --> infrastructure
 
-    tf -. aprovisiona cuando se implemente .-> gateway
-    tf -. aprovisiona cuando se implemente .-> api
-    tf -. aprovisiona cuando se implemente .-> db
-    tf -. aprovisiona cuando se implemente .-> timer
+    tf -. define y aprovisiona cuando se aplique .-> gateway
+    tf -. define y aprovisiona cuando se aplique .-> api
+    tf -. define y aprovisiona cuando se aplique .-> scheduler
+    tf -. define y aprovisiona cuando se aplique .-> worker
 ```
+
+Terraform no aprovisiona PostgreSQL en esta iteración: la base administrada y su
+endpoint TLS se eligen y crean por separado, y ambas Lambdas reciben
+`DATABASE_URL` con TLS obligatorio. Tampoco crea VPC ni NAT; las Lambdas usan su
+conectividad por defecto. Los secretos se configuran como variables de entorno de
+Lambda desde Terraform (`sensitive = true`) y persisten en el estado/plan, que
+deben cifrarse y restringirse.
 
 HTTPS protege el transporte; no es el mecanismo de autenticación de usuario.
 Signup/login devuelve el JWT acordado, y las solicitudes autenticadas envían
@@ -69,9 +86,9 @@ y no forma parte del alcance de implementación actual.
 La infraestructura de aplicación invoca PostgreSQL a través de adaptadores; las
 capas interiores dependen de puertos y reglas de dominio, no del ORM ni de AWS.
 El proceso de expiración es un caso de uso de la misma aplicación invocado por
-un job en Infrastructure. Puede operar como worker local persistente o como
-handler de Lambda; el aprovisionamiento EventBridge/Lambda y Terraform sigue
-pendiente y no se ha desplegado.
+un job en Infrastructure. El código sirve como worker local persistente, CLI
+`--once` o handler de Lambda; EventBridge Scheduler y la Lambda están definidos
+en Terraform pero no desplegados.
 
 La reserva tiene respuesta síncrona (éxito/conflicto en la solicitud original),
 pero varias solicitudes se procesan concurrentemente. PostgreSQL debe resolver
@@ -104,15 +121,24 @@ registrada en [ADR-0002](./adr/0002-arquitectura-limpia-por-capas.md).
   `RESERVATION_EXPIRATION_INTERVAL_SECONDS`,
   `RESERVATION_EXPIRATION_BATCH_SIZE`,
   `RESERVATION_EXPIRATION_MAX_BATCHES` y, opcionalmente,
-  `RESERVATION_EXPIRATION_MAX_RUN_SECONDS`. Si falta configuración, la API
-  responde `503` en vez de simular persistencia. El despliegue AWS del job y de
-  la API sigue pendiente.
+  `RESERVATION_EXPIRATION_MAX_RUN_SECONDS`. `DOCS_ENABLED=false` oculta
+  `/docs`, `/redoc` y `/openapi.json`. Si falta configuración de persistencia, la
+  API responde `503` en vez de simular persistencia.
+- **Pooling:** `DATABASE_POOL_SIZE`, `DATABASE_POOL_MAX_OVERFLOW`,
+  `DATABASE_POOL_TIMEOUT_SECONDS` y `DATABASE_POOL_RECYCLE_SECONDS` configuran
+  explícitamente `DatabasePoolSettings`/`create_database_engine`. En local los
+  valores por defecto son `5/10/30/300`; Terraform fija `1/0/10/300` por entorno
+  de ejecución Lambda para acotar conexiones. El dimensionamiento frente a
+  `max_connections` y pruebas de carga sigue pendiente.
 - **Formato HTTP de reservas y compras:** las rutas nuevas usan sobre
   `{"status": "success" | "error", "data": ...}` manteniendo códigos HTTP
   RESTful. Los errores de dominio y validación se traducen en Presentation sin
   exponer detalles internos.
 - **Terraform:** vive fuera del paquete Python en `infra/terraform/`; describe
-  recursos y despliegue, no es la capa Infrastructure de la aplicación.
+  API Gateway HTTP API, Lambdas, Scheduler, IAM de mínimo privilegio, grupos de
+  logs con retención, alarmas básicas y outputs no sensibles. No es la capa
+  Infrastructure de la aplicación, no crea PostgreSQL ni VPC/NAT, y no se ha
+  aplicado en AWS.
 
 Las solicitudes protegidas usan `Authorization: Bearer <JWT>`. HTTPS protege el
 transporte, pero no sustituye la autenticación.
@@ -168,10 +194,13 @@ reutiliza el puerto transaccional de reservas y el caso de uso
 2. Por cada lote, el caso de uso abre una unidad de trabajo y llama a la
    operación transaccional `release_expired_reservations(now, limit)`.
 3. PostgreSQL selecciona como máximo `limit` filas `held` con `expires_at` no
-   nulo y vencido, ordenadas por `expires_at` e `id`, usando
-   `FOR UPDATE SKIP LOCKED`. La actualización vuelve a comprobar estado y
-   vencimiento antes de pasar a `released` y actualizar `updated_at`. El índice
-   parcial `ix_reservations_expiration_held` soporta este barrido.
+   nulo y vencido, ordenadas por `expires_at` e `id`, mediante una CTE con
+   `LIMIT` y `FOR UPDATE SKIP LOCKED`; el `UPDATE` vuelve a comprobar estado y
+   vencimiento antes de pasar a `released` y actualizar `updated_at`. La CTE
+   garantiza que el límite del lote se respete antes de actualizar (en
+   PostgreSQL 18.7 la forma con subconsulta `IN` actualizó todas las filas
+   vencidas en la prueba de 1 500 filas). El índice parcial
+   `ix_reservations_expiration_held` soporta este barrido.
 4. La transacción se confirma por lote. La ejecución repite hasta recibir un
    lote vacío o alcanzar `RESERVATION_EXPIRATION_MAX_BATCHES`; si
    `RESERVATION_EXPIRATION_MAX_RUN_SECONDS` está configurado, se comprueba antes
@@ -188,12 +217,18 @@ reutiliza el puerto transaccional de reservas y el caso de uso
    invocación omitida por intervalo y fallo.
 
 En local el worker espera `RESERVATION_EXPIRATION_INTERVAL_SECONDS` entre
-ejecuciones. Para AWS se propone EventBridge con cadencia base de un minuto y el
-handler Lambda omite de forma determinista las invocaciones que no cruzan un
-múltiplo del intervalo configurado según el `time` del evento; el intervalo
-efectivo mínimo es un minuto. Cambiar el intervalo no modifica el cron de
-EventBridge: la infraestructura deberá gestionarlo en `infra/terraform/`.
-Deshabilitado, el job no crea motor ni accede a PostgreSQL.
+ejecuciones. Para AWS, Terraform define una Lambda con el handler y un
+EventBridge Scheduler `rate(1 minute)` sin `input` personalizado; el evento
+estándar incluye `time` en UTC y el handler omite de forma determinista las
+invocaciones que no cruzan un múltiplo del intervalo configurado. El intervalo
+efectivo mínimo es un minuto y los valores superiores a 60 segundos deben ser
+múltiplos de 60. Cambiar el intervalo no modifica la cadencia de EventBridge.
+Terraform fija el timeout de la Lambda por encima de
+`RESERVATION_EXPIRATION_MAX_RUN_SECONDS` y por debajo de 60 segundos, con
+`maximum_retry_attempts = 0`; el handler captura fallos y devuelve
+`outcome: "failed"`, por lo que los reintentos automáticos y alarmas del job
+quedan para la siguiente iteración. Deshabilitado, el job no crea motor ni
+accede a PostgreSQL. Nada de esto está desplegado en AWS todavía.
 
 El modelo relacional del inventario por evento está registrado como propuesta
 pendiente de aprobación en [ADR-0001](./adr/0001-modelo-relacional-de-reservas.md).
@@ -215,10 +250,11 @@ especialmente con solicitudes que compiten por los mismos asientos.
 | El comprador consulta una zona y elige asientos concretos | Endpoints de zonas/disponibilidad para un consumidor externo de la API | El flujo está definido; contrato y modelo todavía pendientes. No se incluye frontend. |
 | Comprobar y reservar sin sobreventa | Caso de uso de reserva + transacción y bloqueos en PostgreSQL | Implementado para `POST /v1/reservations`; validado con pruebas de integración PostgreSQL, incluidas carreras por el mismo asiento y conjuntos solapados. |
 | Consultar reservas y compras del usuario | `GET /v1/purchases` + caso de uso + PostgreSQL | Implementado para todas las reservas del usuario autenticado sin filtro de estado; diferencia `held`/`sold`/`released`. No incluye endpoint de una compra individual. |
-| Liberar reservas vencidas sin cancelar una confirmada | Transición condicionada, liberación reactiva y job periódico por lotes en PostgreSQL | Implementado: liberación reactiva en `POST /v1/reservations`, job periódico fuera de HTTP con lotes y `SKIP LOCKED`, y rechazo de vencidas en `POST /v1/purchases`. Validado con pruebas de integración PostgreSQL; despliegue AWS del planificador pendiente. |
+| Liberar reservas vencidas sin cancelar una confirmada | Transición condicionada, liberación reactiva y job periódico por lotes en PostgreSQL | Implementado: liberación reactiva en `POST /v1/reservations`, job periódico fuera de HTTP con CTE, lotes y `SKIP LOCKED`, y rechazo de vencidas en `POST /v1/purchases`. Validado con pruebas de integración PostgreSQL; Terraform define EventBridge Scheduler + Lambda del job, aún no desplegados. |
 | Tiempo de reserva configurable | Configuración de aplicación/despliegue | Implementado con `RESERVATION_TTL_SECONDS=600` por defecto; máximo de asientos `MAX_SEATS_PER_RESERVATION=6` por defecto y límite 6. |
-| API FastAPI en Lambda con URL compartible | API Gateway + Lambda + Mangum | Objetivo de entrega; no desplegado. |
-| Infraestructura como código | Terraform fuera del paquete Python | Herramienta elegida; módulos y recursos no implementados. |
+| Pool de conexiones y configuración por entorno | `DATABASE_POOL_*`, `Settings` y variables Terraform | Implementado con valores explícitos y probado localmente; dimensionamiento frente a `max_connections` y RDS Proxy u otro pooler pendientes de carga. |
+| API FastAPI en Lambda con URL compartible | API Gateway HTTP API + Lambda + Mangum | Definido en Terraform (`$default`, ruta proxy `/health` y `/v1/...`, handler `app.main.handler`) y paquete Linux construido; `fmt`/`validate` locales ejecutados, sin `apply`, sin URL publicada. |
+| Infraestructura como código | Terraform fuera del paquete Python | Implementado en `infra/terraform/` con lambdas, API Gateway, Scheduler, IAM, logs y alarmas básicas; `fmt`/`validate` locales ejecutados; `plan`/`apply` pendientes, sin VPC/NAT ni `database.tf`. |
 | Arquitectura por capas | Presentation, Application, Domain, Infrastructure | Implementada para usuarios, reservas y compras. |
 | Confirmación de compra idempotente | `POST /v1/purchases` con `Idempotency-Key` | Implementada como compra simulada sin pago; devuelve la compra existente si la reserva ya está vendida. |
 | SQS/DLQ para confirmación asíncrona | No incluido en esta versión | Se omite por decisión; reconsiderar solo si el flujo cambia a asíncrono. |
@@ -227,9 +263,12 @@ especialmente con solicitudes que compiten por los mismos asientos.
 ## Límites de esta vista
 
 - No incluye frontend: el cliente externo de la API no está especificado.
-- RDS, proxy de conexiones, EventBridge y Lambda de expiración son opciones de
-  despliegue por evaluar, no compromisos ni recursos existentes. El código del
-  job y su handler Lambda existen, pero no se ha aprovisionado ni desplegado
-  infraestructura AWS.
+- El servicio concreto de PostgreSQL administrado y su endpoint TLS, RDS Proxy u
+  otro pooler, la red privada/VPC y Secrets Manager siguen por decidir. Terraform
+  no crea la base ni una VPC/NAT en esta iteración.
+- El código del job y su handler Lambda existen, y Terraform define API Gateway,
+  las Lambdas, EventBridge Scheduler, permisos, logs y alarmas básicas; no se ha
+  ejecutado `terraform plan`/`apply`, no hay recursos AWS creados, URL publicada
+  ni alarmas/reintentos automáticos del job en funcionamiento.
 - El diagrama no sustituye al modelo de datos, el diagrama de despliegue final,
   OpenAPI ni pruebas de carga/concurrencia.

@@ -27,6 +27,7 @@ from app.domain.exceptions.reservation import (
 )
 from app.infrastructure.config.auth import AuthSettings
 from app.infrastructure.config.config import settings
+from app.infrastructure.config.database import DatabasePoolSettings
 from app.infrastructure.config.reservation import ReservationSettings
 from app.infrastructure.persistence.database import (
     create_database_engine,
@@ -94,19 +95,32 @@ def create_app(
     auth_settings: AuthSettings | None = None,
     user_repository: UserRepository | None = None,
     database_url: str | URL | None = None,
+    database_pool_settings: DatabasePoolSettings | None = None,
     reservation_settings: ReservationSettings | None = None,
     reservation_unit_of_work_factory: ReservationUnitOfWorkFactory | None = None,
+    docs_enabled: bool = True,
 ) -> FastAPI:
     if user_repository is not None and database_url is not None:
         raise ValueError("Provide either user_repository or database_url, not both.")
 
     engine: Engine | None = (
-        create_database_engine(database_url) if database_url is not None else None
+        create_database_engine(
+            database_url,
+            pool_settings=database_pool_settings,
+        )
+        if database_url is not None
+        else None
     )
     session_factory = (
         create_session_factory(engine) if engine is not None else None
     )
-    application = FastAPI(title="Ticket Reservations API", version="1.0.0")
+    application = FastAPI(
+        title="Ticket Reservations API",
+        version="1.0.0",
+        docs_url="/docs" if docs_enabled else None,
+        redoc_url="/redoc" if docs_enabled else None,
+        openapi_url="/openapi.json" if docs_enabled else None,
+    )
     application.state.auth_settings = auth_settings
     application.state.token_provider = (
         JwtTokenProvider(auth_settings) if auth_settings is not None else None
@@ -277,6 +291,8 @@ app = create_app(
         if settings.database_url is not None
         else None
     ),
+    database_pool_settings=settings.database_pool_settings(),
     reservation_settings=_configured_reservation_settings(),
+    docs_enabled=settings.docs_enabled,
 )
 handler = Mangum(app)

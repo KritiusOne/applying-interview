@@ -6,7 +6,11 @@ import unittest
 from unittest.mock import patch
 
 from app.infrastructure.config.config import Settings
-from app.infrastructure.config.database import parse_database_url
+from app.infrastructure.config.database import (
+    DatabasePoolSettings,
+    parse_database_url,
+)
+from app.infrastructure.persistence.database import create_database_engine
 
 
 class DatabaseConfigTests(unittest.TestCase):
@@ -81,6 +85,81 @@ class DatabaseConfigTests(unittest.TestCase):
             settings = Settings(_env_file=None)
             with self.assertRaisesRegex(RuntimeError, "DATABASE_URL"):
                 settings.require_database_url()
+
+    def test_settings_expose_explicit_database_pool_defaults(self) -> None:
+        with patch.dict(os.environ, {}, clear=True):
+            settings = Settings(_env_file=None)
+
+        pool_settings = settings.database_pool_settings()
+        self.assertEqual(pool_settings.pool_size, 5)
+        self.assertEqual(pool_settings.max_overflow, 10)
+        self.assertEqual(pool_settings.pool_timeout_seconds, 30)
+        self.assertEqual(pool_settings.pool_recycle_seconds, 300)
+
+    def test_settings_load_database_pool_and_docs_from_environment(self) -> None:
+        with patch.dict(
+            os.environ,
+            {
+                "DATABASE_POOL_SIZE": "2",
+                "DATABASE_POOL_MAX_OVERFLOW": "1",
+                "DATABASE_POOL_TIMEOUT_SECONDS": "5",
+                "DATABASE_POOL_RECYCLE_SECONDS": "120",
+                "DOCS_ENABLED": "false",
+            },
+            clear=True,
+        ):
+            settings = Settings(_env_file=None)
+
+        pool_settings = settings.database_pool_settings()
+        self.assertEqual(pool_settings.pool_size, 2)
+        self.assertEqual(pool_settings.max_overflow, 1)
+        self.assertEqual(pool_settings.pool_timeout_seconds, 5)
+        self.assertEqual(pool_settings.pool_recycle_seconds, 120)
+        self.assertFalse(settings.docs_enabled)
+
+    def test_settings_reject_invalid_database_pool_values(self) -> None:
+        with self.assertRaisesRegex(ValueError, "Database pool size"):
+            DatabasePoolSettings(pool_size=0)
+        with self.assertRaisesRegex(ValueError, "Database pool max overflow"):
+            DatabasePoolSettings(max_overflow=-1)
+        with self.assertRaisesRegex(ValueError, "Database pool timeout"):
+            DatabasePoolSettings(pool_timeout_seconds=0)
+        with self.assertRaisesRegex(ValueError, "Database pool recycle"):
+            DatabasePoolSettings(pool_recycle_seconds=0)
+        with self.assertRaises(ValueError):
+            Settings(_env_file=None, database_pool_size=0)
+        with self.assertRaises(ValueError):
+            Settings(_env_file=None, database_pool_max_overflow=-1)
+
+    def test_create_database_engine_applies_explicit_pool_settings(self) -> None:
+        engine = create_database_engine(
+            "postgresql+psycopg://ticketing:secret@localhost:5432/ticketing_dev",
+            pool_settings=DatabasePoolSettings(
+                pool_size=2,
+                max_overflow=1,
+                pool_timeout_seconds=5,
+                pool_recycle_seconds=120,
+            ),
+        )
+        try:
+            self.assertEqual(engine.pool.size(), 2)
+            self.assertEqual(engine.pool._max_overflow, 1)
+            self.assertEqual(engine.pool._timeout, 5)
+            self.assertEqual(engine.pool._recycle, 120)
+        finally:
+            engine.dispose()
+
+    def test_create_database_engine_defaults_to_explicit_local_pool(self) -> None:
+        engine = create_database_engine(
+            "postgresql+psycopg://ticketing:secret@localhost:5432/ticketing_dev"
+        )
+        try:
+            self.assertEqual(engine.pool.size(), 5)
+            self.assertEqual(engine.pool._max_overflow, 10)
+            self.assertEqual(engine.pool._timeout, 30)
+            self.assertEqual(engine.pool._recycle, 300)
+        finally:
+            engine.dispose()
 
 
 if __name__ == "__main__":

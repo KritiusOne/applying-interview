@@ -190,6 +190,13 @@ class OpenApiTests(unittest.TestCase):
             set(purchase_status["enum"]), {"held", "sold", "released"}
         )
 
+    def test_docs_and_openapi_can_be_disabled(self) -> None:
+        client = TestClient(create_app(docs_enabled=False))
+        self.assertEqual(client.get("/health").status_code, 200)
+        self.assertEqual(client.get("/docs").status_code, 404)
+        self.assertEqual(client.get("/redoc").status_code, 404)
+        self.assertEqual(client.get("/openapi.json").status_code, 404)
+
     def test_unconfigured_reservation_persistence_fails_closed(self) -> None:
         client = TestClient(create_app())
         response = client.post(
