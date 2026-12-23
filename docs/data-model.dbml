@@ -1,6 +1,6 @@
 Project ticketing {
   database_type: 'PostgreSQL'
-  Note: 'Modelo implementado en las revisiones Alembic 0002_add_reservation_model y 0003_scope_idempotency_key.'
+  Note: 'Modelo implementado en las revisiones Alembic 0002_add_reservation_model, 0003_scope_idempotency_key y 0004_expiration_index.'
 }
 
 Enum reservation_state {
@@ -106,6 +106,11 @@ Ref: reservations.(reservation_request_id, event_id) > reservation_requests.(id,
 // CREATE UNIQUE INDEX uq_reservations_active_event_seat
 //   ON reservations (event_id, seat_id)
 //   WHERE state IN ('held', 'sold');
+
+// Índice parcial para el barrido de reservas vencidas del job:
+// CREATE INDEX ix_reservations_expiration_held
+//   ON reservations (expires_at, id)
+//   WHERE state = 'held' AND expires_at IS NOT NULL;
 
 // CHECK requerido: create_reservation lleva event_id y no target_request_id;
 // confirm_reservation lleva target_request_id y no event_id.

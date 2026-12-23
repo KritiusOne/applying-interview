@@ -2,7 +2,8 @@
 
 Backend FastAPI para reservas de entradas. El alcance implementado incluye
 autenticación con JWT, reserva temporal de asientos, confirmación simulada de
-compra (sin pasarela de pago) y consulta de compras del usuario autenticado.
+compra (sin pasarela de pago), consulta de compras del usuario autenticado y un
+job de segundo plano que libera reservas vencidas.
 
 ## Endpoints
 
@@ -22,7 +23,8 @@ requieren `Authorization: Bearer <JWT>`.
   `status: "sold"` (incluye `confirmed_at`) y `status: "released"`.
 
 No se incluyen CRUD de catálogo, consulta de disponibilidad, `GET` de una
-reserva individual, liberación manual, pagos ni proceso periódico de expiración.
+reserva individual, endpoint de liberación manual ni pagos. La liberación
+periódica de reservas vencidas se ejecuta como job fuera de las rutas HTTP.
 
 ### Formato de respuestas
 
@@ -109,9 +111,13 @@ En el listado, una reserva aún vigente usa `status: "held"` y presenta
   caracteres. La clave se consulta siempre con el usuario autenticado, de modo
   que una clave de otro usuario no se reutiliza ni revela su respuesta.
 - Un conflicto de disponibilidad no persiste la clave; un reintento vuelve a
-  evaluar el estado actual. No hay proceso periódico de expiración todavía:
-  los holds vencidos se liberan al reservar esos asientos y la confirmación
-  rechaza reservas vencidas.
+  evaluar el estado actual. Los holds vencidos se liberan de forma reactiva al
+  reservar esos asientos, de forma periódica mediante el job de expiración y se
+  rechazan al confirmar si ya vencieron.
+- El job de expiración procesa lotes ordenados por `expires_at` e `id` con
+  `FOR UPDATE SKIP LOCKED` y una actualización condicionada a `state = held`,
+  `expires_at IS NOT NULL` y `expires_at <= now`; una reserva `sold` nunca pasa
+  a `released`. La liberación reactiva y el job comparten la misma regla.
 - El listado se deriva de las filas `reservations` de todas las solicitudes
   `create_reservation` del usuario, sin filtrar por estado; su identificador
   estable es el `reservation_request_id` de la reserva original. No existe una
@@ -142,19 +148,33 @@ una base y un rol PostgreSQL dedicados (no usar el superusuario desde la API).
 
 La aplicación carga automáticamente `.env` desde el directorio actual. Copia
 [`.env.example`](./.env.example) a `.env` y completa los valores locales. Las
-variables de reserva son opcionales:
+variables de reserva y del job de expiración son opcionales:
 
 ```env
 RESERVATION_TTL_SECONDS=600
 MAX_SEATS_PER_RESERVATION=6
+RESERVATION_EXPIRATION_ENABLED=false
+RESERVATION_EXPIRATION_INTERVAL_SECONDS=60
+RESERVATION_EXPIRATION_BATCH_SIZE=1000
+RESERVATION_EXPIRATION_MAX_BATCHES=10
+# RESERVATION_EXPIRATION_MAX_RUN_SECONDS=
 ```
+
+El job está deshabilitado por defecto. `RESERVATION_EXPIRATION_INTERVAL_SECONDS`
+debe ser un entero positivo (1..86400), `RESERVATION_EXPIRATION_BATCH_SIZE`
+(1..10000), `RESERVATION_EXPIRATION_MAX_BATCHES` (1..1000) y, si se informa,
+`RESERVATION_EXPIRATION_MAX_RUN_SECONDS` (1..86400). El booleano solo acepta
+`true`/`false`; un valor inválido impide el arranque. El límite de duración se
+comprueba antes de iniciar cada lote, no aborta un lote en curso, y si se omite
+no limita la duración.
 
 `DATABASE_URL` debe usar el driver `postgresql+psycopg` y `JWT_SIGNING_KEY`
 debe contener al menos 32 bytes. No guardes valores reales en el repositorio.
 En producción, configura secretos mediante el mecanismo de secretos del entorno
 de despliegue.
 
-Aplicar migraciones (incluida `0003_scope_idempotency_key`) y arrancar la API:
+Aplicar migraciones (incluidas `0003_scope_idempotency_key` y
+`0004_expiration_index`) y arrancar la API:
 
 ```powershell
 .\.venv\Scripts\alembic.exe upgrade head
@@ -164,10 +184,42 @@ Aplicar migraciones (incluida `0003_scope_idempotency_key`) y arrancar la API:
 
 La migración `0003_scope_idempotency_key` reemplaza la unicidad global de
 `reservation_requests.idempotency_key` por la restricción compuesta
-`uq_reservation_requests_user_operation_key`; debe revisarse y ejecutarse
-explícitamente sobre la base de desarrollo. La aplicación y Alembic leen la
-misma `DATABASE_URL`. Sin configuración de persistencia, las rutas de negocio
-fallan de forma cerrada con `503`; no hay persistencia en memoria.
+`uq_reservation_requests_user_operation_key`; la migración
+`0004_expiration_index` añade el índice parcial
+`ix_reservations_expiration_held` sobre `(expires_at, id) WHERE state = 'held'
+AND expires_at IS NOT NULL`. Deben revisarse y ejecutarse explícitamente sobre
+la base de desarrollo. La aplicación y Alembic leen la misma `DATABASE_URL`. Sin
+configuración de persistencia, las rutas de negocio fallan de forma cerrada con
+`503`; no hay persistencia en memoria.
+
+### Job de expiración
+
+El job se ejecuta fuera de la API:
+
+```powershell
+# Una ejecución acotada (lotes acotados por configuración)
+.\.venv\Scripts\python.exe -m app.infrastructure.jobs.release_expired_reservations --once
+
+# Worker persistente local: espera RESERVATION_EXPIRATION_INTERVAL_SECONDS entre ejecuciones
+.\.venv\Scripts\python.exe -m app.infrastructure.jobs.release_expired_reservations
+```
+
+Con `RESERVATION_EXPIRATION_ENABLED=false` el proceso termina sin crear el motor
+ni acceder a PostgreSQL. Cada ejecución toma una hora UTC, procesa como máximo
+`RESERVATION_EXPIRATION_MAX_BATCHES` lotes de `RESERVATION_EXPIRATION_BATCH_SIZE`
+reservas y se detiene al agotar el backlog (lote vacío) o alcanzar el límite. Un
+fallo revierte el lote en curso, detiene la ejecución y deja registrado un
+código normalizado; los lotes ya confirmados son recuperables al reintentar.
+
+Para AWS, el punto de entrada Lambda es
+`app.infrastructure.jobs.release_expired_reservations.handler`, pensado para
+EventBridge con cadencia base de un minuto. En ese modo el handler omite de
+forma determinista las invocaciones que no cruzan un múltiplo de
+`RESERVATION_EXPIRATION_INTERVAL_SECONDS` según el `time` del evento; el
+intervalo efectivo mínimo es un minuto y los intervalos mayores deberían ser
+múltiplos de esa cadencia. El timeout de Lambda debe ser mayor que el límite de
+duración configurado. La infraestructura Terraform/EventBridge/Lambda sigue
+pendiente; no se ha desplegado.
 
 La documentación OpenAPI se publica automáticamente en `/docs`. La colección
 Bruno de autenticación está en [`bruno/auth`](./bruno/auth); las de reservas y
@@ -190,21 +242,26 @@ La suite aplica las migraciones a esa base `_test` y cubre autenticación,
 restricciones de esquema, reservas de varios asientos, carreras por el mismo
 asiento y conjuntos solapados, idempotencia (reintentos concurrentes, conflicto
 de cuerpo y ámbitos por usuario/operación), confirmación, expiración diferida,
-carrera entre confirmación y liberación vencida, y consulta de compras. Sin
-`POSTGRES_TEST_DATABASE_URL`, las pruebas de integración se omiten. No uses
-aquí una URL de desarrollo compartida ni de producción.
+carrera entre confirmación y liberación vencida, consulta de compras y job
+periódico de expiración (lotes de 1 500 con tamaño 1 000, límites, reintentos,
+rollback, deshabilitado/habilitado, configuración desde entorno e intervalo,
+dos jobs concurrentes, confirmación antes y después del vencimiento, carrera
+confirmación/job y liberación/inserción del mismo asiento). Sin
+`POSTGRES_TEST_DATABASE_URL`, las pruebas de integración se omiten. No uses aquí
+una URL de desarrollo compartida ni de producción.
 
-Estado verificado en la última ejecución local: `39` pruebas pasan con
+Estado verificado en la última ejecución local: `76` pruebas pasan con
 PostgreSQL 18 local. PostgreSQL 15+ es el mínimo documentado; no se ha validado
 la compatibilidad con la versión mínima. No se han ejecutado pruebas de carga
 representativas para el escenario de 200 000 compradores y 40 000 asientos, ni
-se ha desplegado la API en Lambda/API Gateway. Terraform/AWS sigue pendiente.
-El proceso periódico de expiración, la precarga de catálogo, la política de
+se ha desplegado la API en Lambda/API Gateway ni el job en EventBridge/Lambda.
+Terraform/AWS sigue pendiente. La precarga de catálogo, la política de
 retención de claves idempotentes y los pagos reales quedan fuera de este
 alcance.
 
 La arquitectura y sus decisiones globales están en
 [`docs/architecture.md`](./docs/architecture.md); el modelo de datos en
 [`docs/data-model.dbml`](./docs/data-model.dbml); el plan y sus decisiones en
-[`ai/reservations/plan.md`](./ai/reservations/plan.md) y
-[`ai/reservations/implementation-notes.md`](./ai/reservations/implementation-notes.md).
+[`ai/reservations/plan.md`](./ai/reservations/plan.md),
+[`ai/reservations/expiration-job-plan.md`](./ai/reservations/expiration-job-plan.md)
+y [`ai/reservations/implementation-notes.md`](./ai/reservations/implementation-notes.md).

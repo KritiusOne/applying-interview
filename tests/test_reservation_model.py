@@ -93,6 +93,28 @@ class ReservationModelTests(unittest.TestCase):
         self.assertIn("held", predicate)
         self.assertIn("sold", predicate)
 
+    def test_held_reservations_have_partial_expiration_index(self) -> None:
+        reservations = Base.metadata.tables["reservations"]
+        expiration_index = next(
+            index
+            for index in reservations.indexes
+            if isinstance(index, Index)
+            and index.name == "ix_reservations_expiration_held"
+        )
+
+        self.assertFalse(expiration_index.unique)
+        self.assertEqual(
+            tuple(column.name for column in expiration_index.columns),
+            ("expires_at", "id"),
+        )
+        predicate = str(
+            expiration_index.dialect_options["postgresql"]["where"].compile(
+                dialect=postgresql.dialect()
+            )
+        )
+        self.assertIn("held", predicate)
+        self.assertIn("expires_at IS NOT NULL", predicate)
+
     def test_reservation_request_foreign_key_matches_event(self) -> None:
         reservations = Base.metadata.tables["reservations"]
         request_event_foreign_key = next(

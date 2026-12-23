@@ -4,13 +4,14 @@
 
 Diseño lógico de la API de reservas. El alcance actual es el backend; no se
 planifica implementar un frontend. Esta propuesta no representa recursos
-desplegados ni una topología AWS cerrada. El servicio concreto de PostgreSQL y el
-disparador de expiraciones siguen pendientes.
+desplegados ni una topología AWS cerrada. El servicio concreto de PostgreSQL y
+el despliegue del planificador de expiraciones siguen pendientes.
 
 En código están implementados autenticación (signup/login/consulta), reserva
-temporal de uno o varios asientos, confirmación simulada de compra y consulta de
-compras del usuario autenticado. La expiración periódica automática, la precarga
-de catálogo, el despliegue y las pruebas de carga siguen pendientes.
+temporal de uno o varios asientos, confirmación simulada de compra, consulta de
+compras del usuario autenticado y un job de expiración periódica por lotes fuera
+de las rutas HTTP. La precarga de catálogo, el despliegue (incluido el
+planificador AWS) y las pruebas de carga siguen pendientes.
 
 ## Stack y alcance funcional
 
@@ -29,8 +30,8 @@ flowchart LR
     gateway[API Gateway<br/>objetivo de despliegue]
     api[Lambda API<br/>FastAPI + Mangum]
     db[(PostgreSQL<br/>servicio administrado por decidir)]
-    timer[Planificador de expiraciones<br/>opción por decidir]
-    worker[Proceso de expiración<br/>mismo código de aplicación]
+    timer[Planificador de expiraciones<br/>EventBridge o worker local]
+    worker[Job de expiración<br/>proceso fuera de HTTP]
     tf[Terraform<br/>infra/terraform]
 
     subgraph app[Aplicación FastAPI — monolito modular]
@@ -57,7 +58,7 @@ flowchart LR
     tf -. aprovisiona cuando se implemente .-> gateway
     tf -. aprovisiona cuando se implemente .-> api
     tf -. aprovisiona cuando se implemente .-> db
-    tf -. aprovisiona si se confirma esta opción .-> timer
+    tf -. aprovisiona cuando se implemente .-> timer
 ```
 
 HTTPS protege el transporte; no es el mecanismo de autenticación de usuario.
@@ -67,8 +68,10 @@ y no forma parte del alcance de implementación actual.
 
 La infraestructura de aplicación invoca PostgreSQL a través de adaptadores; las
 capas interiores dependen de puertos y reglas de dominio, no del ORM ni de AWS.
-El proceso de expiración es un caso de uso de la misma aplicación. Puede
-ejecutarse en una Lambda programada u otra modalidad, decisión aún pendiente.
+El proceso de expiración es un caso de uso de la misma aplicación invocado por
+un job en Infrastructure. Puede operar como worker local persistente o como
+handler de Lambda; el aprovisionamiento EventBridge/Lambda y Terraform sigue
+pendiente y no se ha desplegado.
 
 La reserva tiene respuesta síncrona (éxito/conflicto en la solicitud original),
 pero varias solicitudes se procesan concurrentemente. PostgreSQL debe resolver
@@ -91,14 +94,19 @@ registrada en [ADR-0002](./adr/0002-arquitectura-limpia-por-capas.md).
 - **Infrastructure de la aplicación:** adaptadores PostgreSQL, hash/JWT,
   configuración centralizada en un objeto `Settings` y composición de
   dependencias. Implementa los puertos internos.
-- **Estado de autenticación, reservas y compras:** endpoints y lógica por capas
-  están implementados. La composición SQLAlchemy crea sesiones por solicitud a
-  partir de `DATABASE_URL`; Alembic aplica migraciones usando la misma variable.
-  La clave JWT se configura mediante `JWT_SIGNING_KEY`; el TTL de reserva y el
-  máximo de asientos se configuran con `RESERVATION_TTL_SECONDS` y
-  `MAX_SEATS_PER_RESERVATION` (máximo 6). Si falta configuración, la API
-  responde `503` en vez de simular persistencia. El proceso periódico de
-  expiraciones y el despliegue siguen pendientes.
+- **Estado de autenticación, reservas, compras y expiración:** endpoints, job y
+  lógica por capas están implementados. La composición SQLAlchemy crea sesiones
+  por solicitud a partir de `DATABASE_URL`; Alembic aplica migraciones usando la
+  misma variable. La clave JWT se configura mediante `JWT_SIGNING_KEY`; el TTL
+  de reserva y el máximo de asientos se configuran con
+  `RESERVATION_TTL_SECONDS` y `MAX_SEATS_PER_RESERVATION` (máximo 6). El job se
+  configura con `RESERVATION_EXPIRATION_ENABLED` (por defecto `false`),
+  `RESERVATION_EXPIRATION_INTERVAL_SECONDS`,
+  `RESERVATION_EXPIRATION_BATCH_SIZE`,
+  `RESERVATION_EXPIRATION_MAX_BATCHES` y, opcionalmente,
+  `RESERVATION_EXPIRATION_MAX_RUN_SECONDS`. Si falta configuración, la API
+  responde `503` en vez de simular persistencia. El despliegue AWS del job y de
+  la API sigue pendiente.
 - **Formato HTTP de reservas y compras:** las rutas nuevas usan sobre
   `{"status": "success" | "error", "data": ...}` manteniendo códigos HTTP
   RESTful. Los errores de dominio y validación se traducen en Presentation sin
@@ -138,16 +146,54 @@ transporte, pero no sustituye la autenticación.
    `RESERVATION_TTL_SECONDS` (valor inicial 600 segundos) y el máximo de asientos
    mediante `MAX_SEATS_PER_RESERVATION` (valor inicial y máximo 6). El cliente
    no puede ampliar el plazo.
-7. La liberación periódica de holds vencidos queda aplazada. Mientras tanto,
-   `POST /v1/reservations` libera los holds vencidos de los asientos solicitados
-   dentro de su transacción y `POST /v1/purchases` rechaza reservas vencidas
-   aunque su estado aún no se haya actualizado. La transición condicionada
-   garantiza que una expiración futura nunca libere filas `sold`.
+7. `POST /v1/reservations` conserva la liberación reactiva de holds vencidos de
+   los asientos solicitados dentro de su transacción. Además, el job periódico
+   libera holds vencidos que no se solicitan de nuevo y `POST /v1/purchases`
+   rechaza reservas vencidas aunque su estado aún no se haya actualizado. Ambas
+   vías comparten la regla `state = held`, `expires_at IS NOT NULL` y
+   `expires_at <= now`; una reserva `sold` nunca pasa a `released`.
 
 La respuesta síncrona no serializa llamadas ni elimina carreras. La exclusión se
 garantiza en PostgreSQL, no con locks en memoria de Lambda. Una cola no sustituye
 esta transacción; solo se valoraría después para trabajo asíncrono con una
 necesidad concreta.
+
+## Job periódico de expiración
+
+El job vive en `app/infrastructure/jobs/release_expired_reservations.py` y
+reutiliza el puerto transaccional de reservas y el caso de uso
+`ReleaseExpiredReservations`. No expone un endpoint HTTP.
+
+1. Una ejecución toma una hora efectiva UTC única para todos sus lotes.
+2. Por cada lote, el caso de uso abre una unidad de trabajo y llama a la
+   operación transaccional `release_expired_reservations(now, limit)`.
+3. PostgreSQL selecciona como máximo `limit` filas `held` con `expires_at` no
+   nulo y vencido, ordenadas por `expires_at` e `id`, usando
+   `FOR UPDATE SKIP LOCKED`. La actualización vuelve a comprobar estado y
+   vencimiento antes de pasar a `released` y actualizar `updated_at`. El índice
+   parcial `ix_reservations_expiration_held` soporta este barrido.
+4. La transacción se confirma por lote. La ejecución repite hasta recibir un
+   lote vacío o alcanzar `RESERVATION_EXPIRATION_MAX_BATCHES`; si
+   `RESERVATION_EXPIRATION_MAX_RUN_SECONDS` está configurado, se comprueba antes
+   de iniciar cada lote (no aborta un lote ya en curso).
+5. Dos ejecuciones concurrentes pueden compartir backlog: `SKIP LOCKED` evita
+   que se bloqueen entre sí y la condición de estado/vencimiento impide
+   transiciones duplicadas. Un lote fallido revierte completo y detiene la
+   ejecución; los lotes ya confirmados quedan liberados y un reintento continúa
+   con el resto.
+6. El job registra inicio/fin, hora efectiva, lotes, reservas liberadas,
+   duración y un código de error normalizado, sin SQL, tokens, claves
+   idempotentes ni contraseñas. Distingue ejecución deshabilitada, sin
+   vencimientos, backlog agotado, límite de lotes, límite de duración,
+   invocación omitida por intervalo y fallo.
+
+En local el worker espera `RESERVATION_EXPIRATION_INTERVAL_SECONDS` entre
+ejecuciones. Para AWS se propone EventBridge con cadencia base de un minuto y el
+handler Lambda omite de forma determinista las invocaciones que no cruzan un
+múltiplo del intervalo configurado según el `time` del evento; el intervalo
+efectivo mínimo es un minuto. Cambiar el intervalo no modifica el cron de
+EventBridge: la infraestructura deberá gestionarlo en `infra/terraform/`.
+Deshabilitado, el job no crea motor ni accede a PostgreSQL.
 
 El modelo relacional del inventario por evento está registrado como propuesta
 pendiente de aprobación en [ADR-0001](./adr/0001-modelo-relacional-de-reservas.md).
@@ -169,7 +215,7 @@ especialmente con solicitudes que compiten por los mismos asientos.
 | El comprador consulta una zona y elige asientos concretos | Endpoints de zonas/disponibilidad para un consumidor externo de la API | El flujo está definido; contrato y modelo todavía pendientes. No se incluye frontend. |
 | Comprobar y reservar sin sobreventa | Caso de uso de reserva + transacción y bloqueos en PostgreSQL | Implementado para `POST /v1/reservations`; validado con pruebas de integración PostgreSQL, incluidas carreras por el mismo asiento y conjuntos solapados. |
 | Consultar reservas y compras del usuario | `GET /v1/purchases` + caso de uso + PostgreSQL | Implementado para todas las reservas del usuario autenticado sin filtro de estado; diferencia `held`/`sold`/`released`. No incluye endpoint de una compra individual. |
-| Liberar reservas vencidas sin cancelar una confirmada | Transición condicionada y liberación diferida en reserva; proceso periódico candidato | Liberación de holds vencidos implementada dentro de `POST /v1/reservations` y rechazo de vencidas en `POST /v1/purchases`; proceso periódico pendiente. |
+| Liberar reservas vencidas sin cancelar una confirmada | Transición condicionada, liberación reactiva y job periódico por lotes en PostgreSQL | Implementado: liberación reactiva en `POST /v1/reservations`, job periódico fuera de HTTP con lotes y `SKIP LOCKED`, y rechazo de vencidas en `POST /v1/purchases`. Validado con pruebas de integración PostgreSQL; despliegue AWS del planificador pendiente. |
 | Tiempo de reserva configurable | Configuración de aplicación/despliegue | Implementado con `RESERVATION_TTL_SECONDS=600` por defecto; máximo de asientos `MAX_SEATS_PER_RESERVATION=6` por defecto y límite 6. |
 | API FastAPI en Lambda con URL compartible | API Gateway + Lambda + Mangum | Objetivo de entrega; no desplegado. |
 | Infraestructura como código | Terraform fuera del paquete Python | Herramienta elegida; módulos y recursos no implementados. |
@@ -182,6 +228,8 @@ especialmente con solicitudes que compiten por los mismos asientos.
 
 - No incluye frontend: el cliente externo de la API no está especificado.
 - RDS, proxy de conexiones, EventBridge y Lambda de expiración son opciones de
-  despliegue por evaluar, no compromisos ni recursos existentes.
+  despliegue por evaluar, no compromisos ni recursos existentes. El código del
+  job y su handler Lambda existen, pero no se ha aprovisionado ni desplegado
+  infraestructura AWS.
 - El diagrama no sustituye al modelo de datos, el diagrama de despliegue final,
   OpenAPI ni pruebas de carga/concurrencia.
