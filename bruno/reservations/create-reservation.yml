@@ -29,7 +29,7 @@ runtime:
     - name: eventId
       value: 30000000-0000-4000-8000-000000000001
     - name: seatId
-      value: b0000000-0000-4000-8000-000000000004
+      value: b0000000-0000-4000-8000-000000000006
   scripts:
     - type: after-response
       code: bru.setVar("reservationId", res.body.data.id);

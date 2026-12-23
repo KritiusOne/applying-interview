@@ -185,13 +185,33 @@ class SqlAlchemyReservationUnitOfWork(ReservationUnitOfWork):
             sql_update(ReservationModel)
             .where(
                 ReservationModel.id.in_(reservation_ids),
-                ReservationModel.state == ReservationState.HELD,
-                ReservationModel.expires_at.is_not(None),
-                ReservationModel.expires_at <= now,
+                *_expired_held_conditions(now),
             )
             .values(state=ReservationState.RELEASED, updated_at=now)
             .execution_options(synchronize_session=False)
         )
+
+    def release_expired_reservations(
+        self, *, now: datetime, limit: int
+    ) -> int:
+        session = self._require_session()
+        expired_ids = (
+            select(ReservationModel.id)
+            .where(*_expired_held_conditions(now))
+            .order_by(ReservationModel.expires_at, ReservationModel.id)
+            .limit(limit)
+            .with_for_update(skip_locked=True)
+        )
+        result = session.execute(
+            sql_update(ReservationModel)
+            .where(
+                ReservationModel.id.in_(expired_ids),
+                *_expired_held_conditions(now),
+            )
+            .values(state=ReservationState.RELEASED, updated_at=now)
+            .execution_options(synchronize_session=False)
+        )
+        return result.rowcount or 0
 
     def add_reservations(self, reservations: tuple[Reservation, ...]) -> None:
         session = self._require_session()
@@ -338,6 +358,14 @@ class SqlAlchemyReservationUnitOfWorkFactory:
 
     def __call__(self) -> SqlAlchemyReservationUnitOfWork:
         return SqlAlchemyReservationUnitOfWork(self._session_factory)
+
+
+def _expired_held_conditions(now: datetime) -> tuple[object, ...]:
+    return (
+        ReservationModel.state == ReservationState.HELD,
+        ReservationModel.expires_at.is_not(None),
+        ReservationModel.expires_at <= now,
+    )
 
 
 def _to_reservation(model: ReservationModel) -> Reservation:

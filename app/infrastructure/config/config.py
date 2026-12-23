@@ -18,7 +18,35 @@ class Settings(BaseSettings):
     access_token_ttl_seconds: int = Field(default=900, ge=1, le=86_400)
     reservation_ttl_seconds: int = Field(default=600, ge=1, le=86_400)
     max_seats_per_reservation: int = Field(default=6, ge=1, le=6)
+    reservation_expiration_enabled: bool = False
+    reservation_expiration_interval_seconds: int = Field(
+        default=60, ge=1, le=86_400
+    )
+    reservation_expiration_batch_size: int = Field(
+        default=1_000, ge=1, le=10_000
+    )
+    reservation_expiration_max_batches: int = Field(
+        default=10, ge=1, le=1_000
+    )
+    reservation_expiration_max_run_seconds: int | None = Field(
+        default=None, ge=1, le=86_400
+    )
     postgres_test_database_url: SecretStr | None = None
+
+    @field_validator("reservation_expiration_enabled", mode="before")
+    @classmethod
+    def validate_explicit_expiration_enabled(cls, value: object) -> bool:
+        if isinstance(value, bool):
+            return value
+        if isinstance(value, str):
+            normalized = value.strip().lower()
+            if normalized == "true":
+                return True
+            if normalized == "false":
+                return False
+        raise ValueError(
+            "RESERVATION_EXPIRATION_ENABLED must be explicitly true or false."
+        )
 
     @field_validator("database_url", "postgres_test_database_url")
     @classmethod

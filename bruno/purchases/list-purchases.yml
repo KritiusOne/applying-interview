@@ -15,7 +15,7 @@ runtime:
     - name: baseUrl
       value: http://localhost:8000
     - name: accessToken
-      value: eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiI4NzliZGIzYy01MWUxLTRkZTEtOGYxMS1iZTM5NDA0NmQ1OGMiLCJpYXQiOjE3OTgwMzM4NDQsImV4cCI6MTc5ODAzNDc0NH0.5DXeK3v19ybSX5tvDK2rQO9B3i2gcfCtZau2DbVSCVo
+      value: eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiI4NzliZGIzYy01MWUxLTRkZTEtOGYxMS1iZTM5NDA0NmQ1OGMiLCJpYXQiOjE3OTgwMzYzMzEsImV4cCI6MTc5ODAzNzIzMX0.NAnlVAl2cmRSBK1RPZxWjea1ONurw0tJUkbGqnoK1J8
 
 settings:
   encodeUrl: true

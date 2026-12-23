@@ -166,6 +166,12 @@ class ReservationModel(Base):
             unique=True,
             postgresql_where=text("state IN ('held', 'sold')"),
         ),
+        Index(
+            "ix_reservations_expiration_held",
+            "expires_at",
+            "id",
+            postgresql_where=text("state = 'held' AND expires_at IS NOT NULL"),
+        ),
     )
 
     id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True)

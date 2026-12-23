@@ -1,15 +1,127 @@
 # Evidencia de implementación: reservas, compras y consulta
 
+## Actualización: job periódico de expiración (2026-12-23)
+
+Implementado el plan [`expiration-job-plan.md`](./expiration-job-plan.md) como
+un job en segundo plano fuera de las rutas HTTP.
+
+### Componentes y decisiones
+
+- **Puerto transaccional:** `ReservationUnitOfWork.release_expired_reservations`
+  en `app/application/ports/reservation_ports.py`, sin detalles de SQLAlchemy.
+- **Caso de uso:** `ReleaseExpiredReservations` en
+  `app/application/use_cases/release_expired_reservations_use_case.py`. Valida
+  el tamaño de lote, abre una unidad de trabajo, ejecuta la operación
+  transaccional, confirma y devuelve la cantidad liberada. La hora se normaliza
+  a UTC; el job fija una hora UTC única por ejecución y la pasa a todos los
+  lotes.
+- **Persistencia PostgreSQL:** `release_expired_reservations` selecciona filas
+  `state = held`, `expires_at IS NOT NULL` y `expires_at <= now`, ordenadas por
+  `expires_at` e `id`, con `LIMIT` y `FOR UPDATE SKIP LOCKED`; el `UPDATE`
+  vuelve a comprobar estado y vencimiento. La liberación reactiva de
+  `release_reservations` comparte ahora el mismo predicado
+  (`_expired_held_conditions`). Una fila `sold` nunca cambia.
+- **Índice:** migración `0004_expiration_index` y modelo ORM añaden el índice
+  parcial `ix_reservations_expiration_held` sobre `(expires_at, id)` con
+  predicado `state = 'held' AND expires_at IS NOT NULL`.
+- **Configuración:** `ReservationExpirationSettings` en
+  `app/infrastructure/config/reservation.py` y campos en `Settings`:
+  `RESERVATION_EXPIRATION_ENABLED` (por defecto `false`, solo `true`/`false`),
+  `RESERVATION_EXPIRATION_INTERVAL_SECONDS` (60, rango 1..86400),
+  `RESERVATION_EXPIRATION_BATCH_SIZE` (1000, rango 1..10000),
+  `RESERVATION_EXPIRATION_MAX_BATCHES` (10, rango 1..1000) y
+  `RESERVATION_EXPIRATION_MAX_RUN_SECONDS` (opcional, 1..86400, `None` sin
+  límite). Valores inválidos fallan de forma explícita.
+- **Job y modos de ejecución:**
+  `app/infrastructure/jobs/release_expired_reservations.py` expone
+  `ReleaseExpiredReservationsJob.run_once`, `run_forever` (worker local),
+  `handle_scheduled_event`/`handler` (Lambda) y CLI con `--once` o worker
+  persistente. Deshabilitado no crea motor ni accede a PostgreSQL.
+  `MAX_RUN_SECONDS` se comprueba antes de iniciar cada lote, no aborta un lote
+  en curso.
+- **Intervalo en AWS:** sin estado compartido entre invocaciones, el handler
+  decide de forma determinista según el `time` del evento programado y una
+  cadencia base de 60 s si la invocación cruza un múltiplo del intervalo; el
+  intervalo efectivo mínimo es 60 s. El worker local duerme directamente el
+  intervalo configurado. Terraform/EventBridge/Lambda siguen pendientes.
+- **Concurrencia y recuperación:** cada lote es una transacción separada;
+  `SKIP LOCKED` permite que dos ejecuciones procesen filas distintas sin
+  bloquearse, y la condición de estado/vencimiento evita liberar dos veces la
+  misma fila. Un fallo revierte el lote en curso y detiene la ejecución; los
+  lotes ya confirmados son recuperables al reintentar.
+- **Logs y resultado:** mensajes clave/valor con inicio/fin, hora efectiva,
+  lotes, reservas liberadas, duración y código de error normalizado
+  (`persistence_error`, `timeout` o `unexpected_error`), sin SQL, excepciones
+  internas, claves ni secretos. Resultados distinguen `disabled`,
+  `skipped_interval`, `no_expired`, `backlog_exhausted`,
+  `max_batches_reached`, `max_run_seconds_reached` y `failed`.
+- **Liberación reactiva:** se conserva la liberación de holds vencidos al crear
+  una reserva y el rechazo de vencidas al confirmar.
+
+### Pruebas y evidencia ejecutada
+
+Entorno: Windows, Python `3.15.3` en `.venv`, PostgreSQL 18 local, base de
+pruebas `applying-interview_test` configurada por `POSTGRES_TEST_DATABASE_URL`.
+No se ejecutó `alembic upgrade` contra la base de desarrollo del `.env`.
+
+Comandos ejecutados y resultados reales:
+
+```powershell
+.\.venv\Scripts\python.exe -m unittest tests.test_postgres_expiration_job_integration -v
+```
+
+Resultado: `Ran 10 tests in 5.814s` — `OK`. Cubre liberación solo de holds
+vencidos (límite `expires_at <= now`), `sold` intacta, holds futuros y sin
+`expires_at` intactos, 1 500 filas con lotes de 1 000 y límite de lotes,
+reintentos idempotentes, deshabilitado/habilitado, configuración desde entorno
+con intervalo efectivo en el handler programado, rollback ante fallo con
+reintento posterior, dos jobs concurrentes sobre el mismo backlog, confirmación
+antes del vencimiento, confirmación después del vencimiento, carrera
+confirmación/job y liberación/inserción concurrente del mismo asiento.
+
+```powershell
+.\.venv\Scripts\python.exe -m unittest discover -s tests -v
+```
+
+Resultado: `Ran 76 tests in 17.062s` — `OK` (incluye las 10 de integración del
+job y las suites previas).
+
+```powershell
+.\.venv\Scripts\python.exe -m app.infrastructure.jobs.release_expired_reservations --once
+```
+
+Resultado con el `.env` local (`RESERVATION_EXPIRATION_ENABLED` ausente,
+deshabilitado por defecto): salida
+`INFO __main__ reservation_expiration_worker_disabled` y código de salida `0`,
+sin acceso a PostgreSQL.
+
+También se ejecutó `main(["--once"])` con `RESERVATION_EXPIRATION_ENABLED=true`
+y `DATABASE_URL` apuntando a la base aislada `_test` vacía: registró
+`reservation_expiration_run_started` con hora UTC, luego
+`reservation_expiration_run_finished ... outcome=no_expired batches=1 released=0`
+y terminó con código `0`.
+
+Corrección registrada durante la validación: la primera versión de la migración
+usó un `revision` de 39 caracteres
+(`0004_add_reservation_expiration_index`), que excedía
+`alembic_version.version_num varchar(32)` y produjo
+`StringDataRightTruncation` al ejecutar `upgrade head` en la base `_test`. Se
+acortó a `0004_expiration_index` y renombró el archivo a
+`0004_expiration_index.py`; la suite volvió a pasar y aplicó la migración en la
+base aislada.
+
 ## Estado
 
-Implementación completada en código para los tres endpoints del plan:
+Implementación completada en código para los tres endpoints del plan y para el
+job periódico de expiración:
 
 - `POST /v1/reservations`
 - `POST /v1/purchases`
 - `GET /v1/purchases` (actualizado para listar todos los estados)
+- job de expiración fuera de HTTP (`app.infrastructure.jobs.release_expired_reservations`)
 
-No se ha desplegado en AWS/Lambda ni se han ejecutado pruebas de carga. No hay
-pasarela de pago ni proceso periódico de expiración.
+No se ha desplegado en AWS/Lambda/EventBridge ni se han ejecutado pruebas de
+carga. No hay pasarela de pago; la infraestructura Terraform sigue pendiente.
 
 ## Actualización: `GET /v1/purchases` sin filtro de estado
 
@@ -137,11 +249,12 @@ Correcciones registradas durante la validación:
 
 ## Pendientes no implementados
 
-- Proceso periódico de expiración automática y elección de su planificador.
+- Terraform/AWS, despliegue en Lambda/API Gateway y URL compartible.
+- Conectar el handler del job a EventBridge/Lambda en Terraform y validar el
+  timeout de Lambda frente a `RESERVATION_EXPIRATION_MAX_RUN_SECONDS`.
 - Pre carga/importación de catálogo de estadios, tribunas, asientos y eventos.
 - Política de retención/limpieza de claves idempotentes.
 - Precios, moneda y pasarela de pago.
-- Terraform/AWS, despliegue en Lambda/API Gateway y URL compartible.
 - Pruebas de carga/concurrencia representativas para 200 000 compradores y
   40 000 asientos.
 - Compatibilidad verificada con PostgreSQL 15 (solo se probó PostgreSQL 18

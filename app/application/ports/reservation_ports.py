@@ -78,6 +78,10 @@ class ReservationUnitOfWork(Protocol):
         self, *, reservation_ids: tuple[UUID, ...], now: datetime
     ) -> None: ...
 
+    def release_expired_reservations(
+        self, *, now: datetime, limit: int
+    ) -> int: ...
+
     def add_reservations(self, reservations: tuple[Reservation, ...]) -> None: ...
 
     def ensure_owned_reservation(
