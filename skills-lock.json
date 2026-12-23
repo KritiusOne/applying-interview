@@ -1,5 +1,26 @@
 {
   "skills": {
+    "aws-lambda-python-integration": {
+      "commit": "fe73fb33a09ee6562eeec7415a3f9a3bcf795177",
+      "computedHash": "092f388642077d2402cfd35b7a18e655a0de99788d0ac5cd084568d52ab87a9f",
+      "skillPath": "plugins/developer-kit-python/skills/aws-lambda-python-integration/SKILL.md",
+      "source": "giuseppe-trisciuoglio/developer-kit",
+      "sourceType": "github"
+    },
+    "aws-serverless": {
+      "commit": "854f7d923d2a5f61457c5df69d52f254afc3e476",
+      "computedHash": "22a61ffaac9f88d6e389599c02d97343aaf8f97c12bbc96563fb552e5ad2d9f3",
+      "skillPath": "skills/core-skills/aws-serverless/SKILL.md",
+      "source": "aws/agent-toolkit-for-aws",
+      "sourceType": "github"
+    },
+    "connecting-lambda-to-api-gateway": {
+      "commit": "854f7d923d2a5f61457c5df69d52f254afc3e476",
+      "computedHash": "c3606869af5dc011bb06ee127bc8d1658bfce65e1115e7f27cb927fd3dd60f05",
+      "skillPath": "skills/specialized-skills/serverless-skills/connecting-lambda-to-api-gateway/SKILL.md",
+      "source": "aws/agent-toolkit-for-aws",
+      "sourceType": "github"
+    },
     "fastapi": {
       "commit": "df8fb40fe519ee7af37c7cec6bb3d0638106111e",
       "computedHash": "c7352a891661cb363b34efb64ff6d5156dec150f3959f52d6582f054e1502cec",
