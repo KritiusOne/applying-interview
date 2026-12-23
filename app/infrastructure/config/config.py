@@ -58,6 +58,16 @@ class Settings(BaseSettings):
             "RESERVATION_EXPIRATION_ENABLED must be explicitly true or false."
         )
 
+    @field_validator("reservation_expiration_interval_seconds")
+    @classmethod
+    def validate_expiration_interval(cls, value: int) -> int:
+        if value > 60 and value % 60 != 0:
+            raise ValueError(
+                "RESERVATION_EXPIRATION_INTERVAL_SECONDS above 60 must be "
+                "a multiple of 60."
+            )
+        return value
+
     @field_validator("database_url", "postgres_test_database_url")
     @classmethod
     def validate_database_urls(cls, value: SecretStr | None) -> SecretStr | None:

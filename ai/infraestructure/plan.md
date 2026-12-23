@@ -12,33 +12,42 @@ administrado accesible por TLS y sin VPC/NAT propios. El endurecimiento de red,
 el reintento automático del job y sus métricas dedicadas quedan para una
 iteración posterior.
 
-Este documento partió como plan y ahora registra el estado de su implementación
-local. `infra/terraform/`, el empaquetado Linux y la configuración de pooling ya
-existen y pasaron `terraform fmt -check`, `terraform validate` y la suite local de
-pruebas. No se ejecutó `terraform plan` ni `terraform apply`, no se crearon
-recursos AWS ni se publicó una URL. La [arquitectura general](../../docs/architecture.md),
-el [README](../../README.md) y la [evidencia de implementación](./implementation-notes.md)
-registran el estado real y los pendientes.
+Este documento partió como plan y registra el diseño. La implementación se
+desplegó en AWS `us-east-2` el 2026-12-23 siguiendo el
+[plan de ejecución de la prueba técnica](./technical-test-plan.md); la evidencia
+real, correcciones y limitaciones están en
+[implementation-notes.md](./implementation-notes.md). La
+[arquitectura general](../../docs/architecture.md), el [README](../../README.md)
+y la guía técnica reflejan el estado desplegado.
 
-## Estado de implementación local (2026-12-23)
+## Estado de implementación y despliegue (2026-12-23)
 
 - Terraform en `infra/terraform/` define API Gateway HTTP API (stage `$default`,
   ruta proxy), Lambda API `app.main.handler`, Lambda del job
   `app.infrastructure.jobs.release_expired_reservations.handler`, EventBridge
-  Scheduler `rate(1 minute)` sin `input`, permisos IAM de solo logs, grupos de
-  logs con retención y nivel INFO, y alarmas básicas de Lambda API y API Gateway.
+  Scheduler `rate(1 minute)` sin `input`, permisos IAM de mínimo privilegio
+  (logs y política de red para VPC), grupos de logs con retención y nivel INFO, y
+  alarmas básicas de Lambda API y API Gateway.
+- `network.tf` añade data sources de la VPC, subredes y SG `default` existentes
+  para dar conectividad privada a las Lambdas y a la RDS existente (`database-1`)
+  sin crear recursos de red ni NAT (ajuste respecto a la idea inicial de no usar
+  VPC: se usa la VPC `default` ya existente).
 - El pool SQLAlchemy se configura explícitamente con `DATABASE_POOL_SIZE`,
   `DATABASE_POOL_MAX_OVERFLOW`, `DATABASE_POOL_TIMEOUT_SECONDS` y
-  `DATABASE_POOL_RECYCLE_SECONDS`; Terraform fija valores pequeños por Lambda y
-  `Settings` los expone en local. `DOCS_ENABLED` permite ocultar la documentación
-  interactiva.
+  `DATABASE_POOL_RECYCLE_SECONDS`; Terraform usa `2/0/10/300` por Lambda (el
+  valor inicial `1` agotaba el pool en rutas autenticadas de reserva/compra) y
+  `Settings` expone `5/10/30/300` en local. `DOCS_ENABLED` permite ocultar la
+  documentación interactiva.
 - El paquete Linux reproducible se construye con
   `scripts/build_lambda_package.py` y `requirements.lambda.lock` (CPython 3.15,
   wheels manylinux); excluye `.env`, `.venv`, tests, `.git`, `ai/` y secretos.
-- `terraform init`, `terraform fmt -check` y `terraform validate` pasaron con
-  Terraform `1.17.3` y provider AWS `6.75.0` (`.terraform.lock.hcl` versionado);
-  no se ejecutaron `terraform plan`/`apply` por falta de credenciales y decisiones
-  de AWS/PostgreSQL/estado remoto. Ver [implementation-notes.md](./implementation-notes.md).
+- `terraform init`, `terraform fmt -check`, `terraform validate`, `plan` y
+  `apply` se ejecutaron con Terraform `1.17.3` y provider AWS `6.75.0`
+  (`.terraform.lock.hcl` versionado), con estado local no versionado. La API
+  pública quedó en `https://8qhebu1bl9.execute-api.us-east-2.amazonaws.com/`.
+  Las migraciones Alembic (`0004_expiration_index`), el catálogo mínimo y las
+  pruebas de humo reales se registran en
+  [implementation-notes.md](./implementation-notes.md).
 
 ## Objetivos y decisiones
 
@@ -61,11 +70,13 @@ registran el estado real y los pendientes.
   `JWT_SIGNING_KEY` como variables de entorno de Lambda desde Terraform, sin
   integrar Secrets Manager en tiempo de ejecución. Los valores quedarán en el
   estado y los planes de Terraform; se tratarán como sensibles y se protegerán.
-- **Acordado (simplicidad, primera iteración):** las Lambdas no se despliegan
-  dentro de una VPC ni usan NAT. Se conectan por TLS al endpoint del PostgreSQL
-  administrado y las migraciones se ejecutan desde el entorno local/CI con
-  `DATABASE_URL`. La red privada y la separación de roles de base quedan para
-  una iteración posterior.
+- **Ajustado para la prueba técnica:** las Lambdas se ejecutan dentro de la VPC
+  `default` existente con sus subredes y SG `default` para alcanzar por red
+  privada la RDS existente (`database-1`); no se crea VPC ni NAT. Las
+  migraciones y el catálogo se ejecutan desde el entorno local con `DATABASE_URL`
+  y una exposición pública temporal de RDS limitada a `/32`, revertida al
+  terminar. La separación de roles de base y el endurecimiento de red quedan
+  para una iteración posterior.
 - **Acordado:** configurar explícitamente el pool de conexiones de PostgreSQL
   por proceso Lambda; no asumir los valores por defecto de SQLAlchemy.
 - **Acordado:** mantener lo máximo posible las versiones locales verificadas:
@@ -278,8 +289,8 @@ scripts/build_lambda_package.py
 ```
 
 La estructura implementada mantiene juntos los recursos relacionados y no crea
-módulos innecesarios. `networking.tf` y `database.tf` no se crearon por la
-decisión acordada de no aprovisionar VPC/NAT ni PostgreSQL en esta iteración;
+módulos innecesarios. `network.tf` se añadió con data sources de la VPC,
+subredes y SG `default` existentes; no crea recursos de red ni `database.tf`.
 `alarms.tf` y `backend.tf.example` se añadieron para las alarmas básicas y para
 documentar un backend remoto cifrado que debe prepararse aparte.
 
@@ -287,9 +298,9 @@ El artefacto Python se construye como paso previo al despliegue con
 `scripts/build_lambda_package.py`: produce un zip reproducible para Linux
 (CPython 3.15, wheels manylinux `x86_64` por defecto y soporte `arm64`) usando
 `requirements.lambda.lock`, sin `.env`, `.venv`, tests, `.git`, `ai/` ni
-secretos. El zip generado (`build/lambda.zip`) está ignorado por git y se
-verificó localmente por contenido, tamaño y hash; no se ejecutó dentro de una
-Lambda AWS.
+secretos. El zip generado (`build/lambda.zip`) está ignorado por git; se
+verificó localmente por contenido, tamaño y hash y se desplegó en AWS en la
+prueba técnica del 2026-12-23.
 
 ## Secuencia de implementación y despliegue
 
@@ -328,9 +339,10 @@ Lambda AWS.
     pendientes. El escenario de 200 000 compradores en diez minutos no es una
     capacidad probada.
 
-Comandos de referencia para aplicar el despliegue cuando existan credenciales AWS
-y se cierren las decisiones pendientes. `init`, `fmt` y `validate` ya se
-ejecutaron localmente; `plan` y `apply` no se ejecutaron:
+Comandos de referencia para aplicar el despliegue. En la prueba técnica del
+2026-12-23 se ejecutaron `init`, `fmt`, `validate`, `plan` y `apply` sobre la
+cuenta AWS y la RDS existente; el detalle y las correcciones están en
+[implementation-notes.md](./implementation-notes.md).
 
 ```powershell
 Set-Location .\infra\terraform

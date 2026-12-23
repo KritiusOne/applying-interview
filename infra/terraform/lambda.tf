@@ -44,6 +44,27 @@ resource "aws_iam_role_policy" "api_lambda_logs" {
   })
 }
 
+resource "aws_iam_role_policy" "api_lambda_network" {
+  name = "${local.api_function_name}-network"
+  role = aws_iam_role.api_lambda.id
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [
+      {
+        Effect = "Allow"
+        Action = [
+          "ec2:CreateNetworkInterface",
+          "ec2:DescribeNetworkInterfaces",
+          "ec2:DeleteNetworkInterface",
+          "ec2:AssignPrivateIpAddresses",
+          "ec2:UnassignPrivateIpAddresses",
+        ]
+        Resource = "*"
+      }
+    ]
+  })
+}
+
 resource "aws_iam_role" "job_lambda" {
   name = "${local.job_function_name}-role"
   assume_role_policy = jsonencode({
@@ -80,6 +101,27 @@ resource "aws_iam_role_policy" "job_lambda_logs" {
   })
 }
 
+resource "aws_iam_role_policy" "job_lambda_network" {
+  name = "${local.job_function_name}-network"
+  role = aws_iam_role.job_lambda.id
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [
+      {
+        Effect = "Allow"
+        Action = [
+          "ec2:CreateNetworkInterface",
+          "ec2:DescribeNetworkInterfaces",
+          "ec2:DeleteNetworkInterface",
+          "ec2:AssignPrivateIpAddresses",
+          "ec2:UnassignPrivateIpAddresses",
+        ]
+        Resource = "*"
+      }
+    ]
+  })
+}
+
 resource "aws_lambda_function" "api" {
   function_name    = local.api_function_name
   description      = "FastAPI reservations API behind API Gateway HTTP API"
@@ -91,6 +133,11 @@ resource "aws_lambda_function" "api" {
   source_code_hash = filebase64sha256(var.lambda_artifact_path)
   timeout          = var.api_lambda_timeout_seconds
   memory_size      = var.api_lambda_memory_mb
+
+  vpc_config {
+    subnet_ids         = data.aws_subnets.default.ids
+    security_group_ids = [data.aws_security_group.default.id]
+  }
 
   environment {
     variables = {
@@ -112,6 +159,7 @@ resource "aws_lambda_function" "api" {
   depends_on = [
     aws_cloudwatch_log_group.api,
     aws_iam_role_policy.api_lambda_logs,
+    aws_iam_role_policy.api_lambda_network,
   ]
 }
 
@@ -126,6 +174,11 @@ resource "aws_lambda_function" "job" {
   source_code_hash = filebase64sha256(var.lambda_artifact_path)
   timeout          = var.job_lambda_timeout_seconds
   memory_size      = var.job_lambda_memory_mb
+
+  vpc_config {
+    subnet_ids         = data.aws_subnets.default.ids
+    security_group_ids = [data.aws_security_group.default.id]
+  }
 
   environment {
     variables = {
@@ -154,5 +207,6 @@ resource "aws_lambda_function" "job" {
   depends_on = [
     aws_cloudwatch_log_group.job,
     aws_iam_role_policy.job_lambda_logs,
+    aws_iam_role_policy.job_lambda_network,
   ]
 }

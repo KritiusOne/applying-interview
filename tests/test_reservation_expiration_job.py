@@ -152,6 +152,7 @@ class ReservationExpirationConfigTests(unittest.TestCase):
         invalid_settings = [
             {"reservation_expiration_interval_seconds": 0},
             {"reservation_expiration_interval_seconds": 86_401},
+            {"reservation_expiration_interval_seconds": 90},
             {"reservation_expiration_batch_size": 0},
             {"reservation_expiration_batch_size": 10_001},
             {"reservation_expiration_max_batches": 0},
@@ -166,6 +167,7 @@ class ReservationExpirationConfigTests(unittest.TestCase):
 
         invalid_dataclass = [
             {"enabled": False, "interval_seconds": 0},
+            {"enabled": False, "interval_seconds": 90},
             {"enabled": False, "batch_size": 0},
             {"enabled": False, "max_batches": 0},
             {"enabled": False, "max_run_seconds": 0},

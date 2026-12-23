@@ -1,8 +1,5 @@
 name: Local
 variables:
   - name: baseUrl
-    value: http://localhost:8000
-    enabled: true
-    secret: false
-    type: text
+    value: https://8qhebu1bl9.execute-api.us-east-2.amazonaws.com
     description: Base URL for the local API

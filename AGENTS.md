@@ -17,8 +17,10 @@ evitar la sobreventa cuando coinciden solicitudes, confirmaciones y expiraciones
   acordada para el proyecto.
 - La entrevista solicita una API desplegada en Lambda y una URL compartible;
   configurar el despliegue como objetivo de entrega.
-- AWS Lambda y API Gateway son el objetivo de despliegue; el servicio concreto
-  de PostgreSQL administrado y los recursos AWS adicionales aún están por decidir.
+- AWS Lambda y API Gateway están desplegados en `us-east-2` (API Gateway HTTP
+  API + dos Lambdas). La persistencia usa la instancia RDS existente
+  `database-1` (PostgreSQL 18.3) dentro de la VPC, subredes y SG `default`; no
+  se crean RDS, VPC, NAT ni SG nuevos desde Terraform.
 - Mantener el IaC fuera del paquete Python, bajo `infra/terraform/`. La capa
   Infrastructure de la aplicación contiene adaptadores técnicos y composición
   de dependencias; no contiene los archivos Terraform.
@@ -69,9 +71,10 @@ evitar la sobreventa cuando coinciden solicitudes, confirmaciones y expiraciones
 - El comprador elige una zona y después los asientos concretos. La disponibilidad
   consultada es informativa: la reserva debe volver a comprobarla y asignarla de
   forma atómica en PostgreSQL.
-- La duración de una reserva temporal debe ser configurable, no codificada como
-  un valor fijo. Aún falta definir su unidad, valor inicial y mecanismo de
-  configuración; no permitir que el cliente la amplíe arbitrariamente.
+- La duración de una reserva temporal es configurable con
+  `RESERVATION_TTL_SECONDS` (600 segundos por defecto, rango 1..86400 en la
+  aplicación) y Terraform la pasa como `reservation_ttl_seconds`; el cliente no
+  puede ampliarla arbitrariamente.
 - La integración con una pasarela de pago y SQS está fuera de las decisiones
   actuales. La transición de una reserva a compra confirmada debe definirse sin
   fingir un pago.
@@ -107,9 +110,22 @@ evitar la sobreventa cuando coinciden solicitudes, confirmaciones y expiraciones
 ## Estado actual
 
 La API incluye `GET /health`, adaptador Mangum, signup/login/consulta del usuario
-autenticado y persistencia de usuarios con SQLAlchemy/PostgreSQL configurada por
-`DATABASE_URL`; Alembic versiona el esquema. La integración PostgreSQL requiere
-una base de pruebas explícita. Las rutas de reservas, infraestructura
-Terraform/AWS y pruebas de concurrencia de reservas aún no están implementadas.
-Mantener los cambios acotados, revisar el código existente y validar cada
-cambio relevante.
+autenticado (`/v1/users`, `/v1/sessions`, `/v1/users/me`), reservas
+(`POST /v1/reservations`), confirmación simulada de compra (`POST /v1/purchases`),
+consulta de compras (`GET /v1/purchases`) y job periódico de expiración. La
+persistencia usa SQLAlchemy/PostgreSQL configurada por `DATABASE_URL`; Alembic
+versiona el esquema hasta `0004_expiration_index`.
+
+La infraestructura Terraform de `infra/terraform/` está desplegada en AWS
+`us-east-2` sobre la VPC/subredes/SG `default` existentes y la RDS
+`database-1` (PostgreSQL 18.3): API Gateway HTTP API `8qhebu1bl9`, URL pública
+`https://8qhebu1bl9.execute-api.us-east-2.amazonaws.com/`, Lambdas
+`ticketing-dev-api` y `ticketing-dev-expiration-job`, y EventBridge Scheduler
+`ticketing-dev-expiration-schedule`. El estado de Terraform es local y no se
+versiona; `dev.tfvars` y los planes guardados tampoco. La suscripción SNS de
+correo está pendiente de confirmación. La integración PostgreSQL local requiere
+una base de pruebas explícita y la suite local ejecutó 82 pruebas
+correctamente. Las pruebas de humo reales y el detalle de la ejecución están en
+`ai/infraestructure/implementation-notes.md`; no se han hecho pruebas de carga
+ni se declara capacidad. Mantener los cambios acotados, revisar el código
+existente y validar cada cambio relevante.

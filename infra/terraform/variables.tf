@@ -128,9 +128,9 @@ variable "docs_enabled" {
 }
 
 variable "database_pool_size" {
-  description = "SQLAlchemy connection pool size per Lambda execution environment."
+  description = "SQLAlchemy connection pool size per Lambda execution environment. Use at least 2: authenticated reservation and purchase requests hold the auth dependency session while the use case opens a second session."
   type        = number
-  default     = 1
+  default     = 2
 
   validation {
     condition     = var.database_pool_size >= 1 && var.database_pool_size <= 20 && floor(var.database_pool_size) == var.database_pool_size

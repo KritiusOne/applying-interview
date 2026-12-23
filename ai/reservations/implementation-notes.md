@@ -271,6 +271,23 @@ Correcciones registradas durante la validación:
 - La evidencia del despliegue Terraform, empaquetado y pruebas está en
   [`../infraestructure/implementation-notes.md`](../infraestructure/implementation-notes.md).
 
+## Ajustes de consistencia (2026-12-23)
+
+- Se alineó la validación de `RESERVATION_EXPIRATION_INTERVAL_SECONDS` en
+  `Settings` y `ReservationExpirationSettings` con la regla documentada y
+  aplicada en Terraform: los valores de `1..60` son válidos y los superiores a
+  60 deben ser múltiplos de 60. Un valor como `90` falla explícitamente en vez
+  de producir una cadencia irregular en el handler programado.
+- Se eliminaron dos `print` de depuración del worker/CLI
+  (`intervalo completado` y la línea de arranque con la ruta del archivo); la
+  observabilidad queda en los logs clave/valor y los resultados serializados.
+- `run_forever` comprueba `stop_event` también antes de la primera ejecución.
+- Validación ejecutada:
+  `.\.venv\Scripts\python.exe -m unittest discover -s tests -v` →
+  `Ran 82 tests in 30.448s` — `OK`.
+  `.\.venv\Scripts\python.exe -m app.infrastructure.jobs.release_expired_reservations --once`
+  → `outcome=no_expired batches=1 released=0`, código de salida `0`.
+
 ## Pendientes no implementados
 
 - Aplicar Terraform/AWS, desplegar en Lambda/API Gateway y EventBridge

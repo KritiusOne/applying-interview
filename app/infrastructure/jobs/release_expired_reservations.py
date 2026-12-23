@@ -171,11 +171,12 @@ class ReleaseExpiredReservationsJob:
             self._logger.info("reservation_expiration_worker_disabled")
             return
         while True:
+            if stop_event is not None and stop_event.is_set():
+                return
             self.run_once()
             if stop_event is not None and stop_event.is_set():
                 return
             sleeper(self._settings.interval_seconds)
-            print("intervalo completado", flush=True)
             if stop_event is not None and stop_event.is_set():
                 return
 
@@ -374,11 +375,6 @@ def main(argv: list[str] | None = None) -> int:
         help="Run one bounded execution and exit instead of looping.",
     )
     args = parser.parse_args(argv)
-
-    print(
-        f"release_expired_reservations job started at {__file__}",
-        flush=True,
-    )
 
     logging.basicConfig(
         level=logging.INFO,

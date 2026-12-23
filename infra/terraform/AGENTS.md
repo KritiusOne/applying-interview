@@ -12,22 +12,36 @@ Este módulo define el despliegue AWS de la API y del job de expiración:
   Lambda de la API (`app.main.handler`, FastAPI + Mangum).
 - EventBridge Scheduler (`rate(1 minute)`) → Lambda del job
   (`app.infrastructure.jobs.release_expired_reservations.handler`).
-- Roles IAM de mínimo privilegio (solo logs en cada Lambda y permiso del
-  Scheduler para invocar la Lambda del job), log groups con retención, access
-  logs acotados y alarmas básicas con tema SNS.
+- Roles IAM de mínimo privilegio (logs y política de red en cada Lambda, permiso
+  del Scheduler para invocar la Lambda del job), log groups con retención,
+  access logs acotados y alarmas básicas con tema SNS.
+- Ambas Lambdas se ejecutan dentro de la VPC `default` existente usando sus
+  subredes `default` y el SG `default`; `network.tf` solo contiene data sources.
+  No se aprovisionan VPC, subredes, NAT, SG ni RDS.
 
-**Estado actual:** los archivos están escritos y pasaron
-`terraform fmt -check` y `terraform validate` en local con Terraform `1.17.3`.
-No se ha ejecutado `terraform plan` ni `terraform apply`, no hay recursos AWS
-creados ni URL publicada. No afirmar lo contrario.
+**Estado actual:** el módulo está desplegado en `us-east-2` (2026-12-23):
+API Gateway HTTP API `8qhebu1bl9` en
+`https://8qhebu1bl9.execute-api.us-east-2.amazonaws.com/`, Lambdas
+`ticketing-dev-api` y `ticketing-dev-expiration-job` (`python3.15`, VPC y SG
+`default`) y schedule `ticketing-dev-expiration-schedule` (`ENABLED`,
+`rate(1 minute)`). El estado es local en `terraform.tfstate` (ignorado por git,
+sin backend S3); `dev.tfvars` no se versiona y `dev.tfplan` se eliminó tras
+aplicar. La RDS existente `database-1` quedó privada y sin la regla temporal del
+SG; las migraciones y el catálogo se aplicaron fuera de Terraform. La
+suscripción SNS de correo sigue pendiente de confirmación. La evidencia de
+despliegue, correcciones y pruebas de humo está en
+`ai/infraestructure/implementation-notes.md`.
 
 ## Fuera de alcance en esta iteración
 
 No añadir sin decisión explícita:
 
 - Recursos RDS/Aurora, VPC, subredes, NAT, RDS Proxy ni `database.tf`.
-  La base PostgreSQL administrada se crea y configura fuera de este Terraform;
-  sus datos (migraciones Alembic y catálogo) tampoco los gestiona Terraform.
+  La base PostgreSQL administrada existente (`database-1`) se usa vía TLS y se
+  administra fuera de este Terraform; sus datos (migraciones Alembic y catálogo)
+  tampoco los gestiona Terraform. `network.tf` solo usa data sources de la VPC,
+  subredes y SG `default` existentes; no convertir esos data sources en recursos
+  de red sin una decisión explícita.
 - Secrets Manager, SSM Parameter Store, SQS, DLQ, EventBridge rules/bus ni
   microservicios. Los secretos van como variables `sensitive` desde
   `TF_VAR_*`/gestor de secretos del CI, no en archivos versionados.
@@ -47,12 +61,19 @@ No añadir sin decisión explícita:
 - `variables.tf`: variables y validaciones; no relajar validaciones sin
   actualizar también el código Python, el lockfile y la documentación.
 - `main.tf`: `data` de cuenta/partición y locals de nombres/etiquetas.
-- `lambda.tf`: log groups, roles IAM de las Lambdas, políticas de logs y ambas
-  funciones Lambda con sus variables de entorno.
+- `network.tf`: data sources `aws_vpc` (`default = true`), `aws_subnets` de esa
+  VPC y `aws_security_group` `default`. No crea recursos de red.
+- `lambda.tf`: log groups, roles IAM de las Lambdas, políticas de logs y de red
+  (`ec2:*NetworkInterface*`, `AssignPrivateIpAddresses`,
+  `UnassignPrivateIpAddresses`) y ambas funciones Lambda con su `vpc_config` y
+  variables de entorno.
 - `api_gateway.tf`: HTTP API, integración `AWS_PROXY`, ruta proxy, stage
   `$default`, access logs, permiso de invocación y metric filter de `429`.
 - `scheduler.tf`: rol de confianza del Scheduler, permiso de invocación y
-  schedule de un minuto.
+  schedule de un minuto. La condición `aws:SourceArn` de la trust policy debe
+  apuntar al **schedule group** (`...:schedule-group/default`), no al ARN del
+  schedule individual; EventBridge Scheduler rechaza `CreateSchedule` si apunta
+  al ARN individual.
 - `alarms.tf`: tema SNS, suscripción de correo opcional y alarmas básicas.
 - `outputs.tf`: `api_url`, `health_url`, nombres de funciones/log groups,
   schedule y ARN del tema. No exponer outputs sensibles.
@@ -80,10 +101,14 @@ No añadir sin decisión explícita:
 - **Pool SQLAlchemy:** se pasa explícitamente en ambas Lambdas
   (`DATABASE_POOL_SIZE`, `DATABASE_POOL_MAX_OVERFLOW`,
   `DATABASE_POOL_TIMEOUT_SECONDS`, `DATABASE_POOL_RECYCLE_SECONDS`; defaults
-  Terraform `1/0/10/300`). El `.env` local usa `5/10/30/300`; no asumir que son
-  iguales. El dimensionamiento frente a `max_connections` de PostgreSQL y
-  pruebas de carga sigue pendiente; considerar RDS Proxy u otro pooler antes
-  de subir concurrencia.
+  Terraform `2/0/10/300`). No bajar `DATABASE_POOL_SIZE` a `1` sin cambiar antes
+  el manejo de sesiones: en las rutas autenticadas de reserva/compra la
+  dependencia de autenticación mantiene abierta una sesión mientras el caso de
+  uso abre una segunda, y con `1/0/10` SQLAlchemy falló con
+  `QueuePool limit of size 1 overflow 0 reached` durante la prueba técnica. El
+  `.env` local usa `5/10/30/300`; no asumir que son iguales. El dimensionamiento
+  frente a `max_connections` de PostgreSQL y pruebas de carga sigue pendiente;
+  considerar RDS Proxy u otro pooler antes de subir concurrencia.
 - **Timeouts:** `api_lambda_timeout_seconds` debe quedar por debajo del
   timeout de integración de API Gateway (`30000 ms`); la validación lo limita a
   1..29. `job_lambda_timeout_seconds` se mantiene por debajo de 60 s para no
@@ -100,10 +125,12 @@ No añadir sin decisión explícita:
   defecto (el default local del job es `false`; en `dev.tfvars.example` está
   habilitado).
 - **IAM:** cada Lambda solo tiene `logs:CreateLogStream` y `logs:PutLogEvents`
-  sobre su log group. El rol del Scheduler solo puede invocar la Lambda del job
-  y su política de confianza exige `aws:SourceAccount` y `aws:SourceArn`.
-  API Gateway solo puede invocar la Lambda de la API con `source_arn` acotado.
-  No añadir permisos amplios ni managed policies innecesarias.
+  sobre su log group, más la política inline de red requerida por
+  `vpc_config`. El rol del Scheduler solo puede invocar la Lambda del job y su
+  política de confianza exige `aws:SourceAccount` y `aws:SourceArn` apuntando al
+  schedule group `default` (no al schedule individual). API Gateway solo puede
+  invocar la Lambda de la API con `source_arn` acotado. No añadir permisos
+  amplios ni managed policies innecesarias.
 - **Logs y privacidad:** los log groups tienen retención configurable y ambas
   Lambdas fijan `AWS_LAMBDA_LOG_LEVEL=INFO` y `AWS_LAMBDA_LOG_FORMAT=Text`. El
   formato JSON de access logs no debe incluir cabecera `Authorization`,
@@ -151,6 +178,10 @@ terraform apply "dev.tfplan"
 Remove-Item .\dev.tfplan
 terraform output -raw api_url
 ```
+
+En esta prueba el estado local vive en `terraform.tfstate` (ignorado por git)
+y no hay backend S3; trátalo como material sensible porque contiene
+`DATABASE_URL` y `JWT_SIGNING_KEY`.
 
 `dev.tfplan` contiene secretos: borrarlo tras aplicarlo y nunca versionarlo.
 Si se cambia de backend local a S3 y `init` lo pide, usar

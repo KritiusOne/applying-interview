@@ -43,6 +43,11 @@ class ReservationExpirationSettings:
             name="Reservation expiration interval",
             maximum=86_400,
         )
+        if self.interval_seconds > 60 and self.interval_seconds % 60 != 0:
+            raise ValueError(
+                "Reservation expiration interval above 60 seconds must be "
+                "a multiple of 60."
+            )
         _validate_positive_int(
             self.batch_size,
             name="Reservation expiration batch size",

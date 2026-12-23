@@ -21,7 +21,7 @@ max_seats_per_reservation  = 6
 # Explicit SQLAlchemy pool per Lambda execution environment.
 # Start small and size against PostgreSQL max_connections; consider a pooler
 # such as RDS Proxy before increasing concurrency in production.
-database_pool_size             = 1
+database_pool_size             = 2
 database_pool_max_overflow     = 0
 database_pool_timeout_seconds  = 10
 database_pool_recycle_seconds  = 300

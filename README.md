@@ -5,9 +5,13 @@ autenticación con JWT, reserva temporal de asientos, confirmación simulada de
 compra (sin pasarela de pago), consulta de compras del usuario autenticado y un
 job de segundo plano que libera reservas vencidas.
 
-El despliegue AWS está definido en Terraform bajo `infra/terraform/` (API Gateway
-HTTP API + Lambda de la API y EventBridge Scheduler + Lambda del job), pero
-todavía no se ha aplicado en una cuenta AWS ni se ha publicado una URL.
+El despliegue AWS está aplicado en `us-east-2` con Terraform bajo
+`infra/terraform/` (API Gateway HTTP API + Lambda de la API y EventBridge
+Scheduler + Lambda del job) sobre la instancia RDS existente `database-1`
+(PostgreSQL 18.3) en la VPC/subredes/SG `default`. URL pública de la prueba
+técnica: `https://8qhebu1bl9.execute-api.us-east-2.amazonaws.com/` (`GET /health`
+en `https://8qhebu1bl9.execute-api.us-east-2.amazonaws.com/health`). El estado
+de Terraform es local y no se versiona; ver la sección de despliegue.
 
 ## Endpoints
 
@@ -184,9 +188,12 @@ El pool de SQLAlchemy se configura explícitamente con `DATABASE_POOL_SIZE`
 `DATABASE_POOL_TIMEOUT_SECONDS` (1..300) y `DATABASE_POOL_RECYCLE_SECONDS`
 (1..86400); `create_database_engine` aplica esos valores. Los valores locales
 por defecto son `5/10/30/300`. En AWS, Terraform fija explícitamente
-`1/0/10/300` por entorno de ejecución Lambda para acotar conexiones; el
-dimensionamiento según `max_connections` de PostgreSQL y pruebas de carga sigue
-pendiente y podría requerir RDS Proxy u otro pooler.
+`2/0/10/300` por entorno de ejecución Lambda: las rutas autenticadas de reserva
+y compra mantienen abierta la sesión de la dependencia de autenticación mientras
+el caso de uso abre una segunda sesión; con `1/0/10` se produjo
+`QueuePool limit of size 1 overflow 0 reached` y se corrigió a `2` durante la
+prueba técnica. El dimensionamiento según `max_connections` de PostgreSQL y
+pruebas de carga sigue pendiente y podría requerir RDS Proxy u otro pooler.
 
 `DATABASE_URL` debe usar el driver `postgresql+psycopg` y `JWT_SIGNING_KEY`
 debe contener al menos 32 bytes. En AWS, que no crea la base en esta iteración,
@@ -243,7 +250,10 @@ minuto; por encima de 60 segundos debe ser múltiplo de 60. Terraform fija el
 timeout de la Lambda del job por encima de
 `RESERVATION_EXPIRATION_MAX_RUN_SECONDS` y lo mantiene por debajo de la cadencia
 de 60 segundos para evitar solapamientos por defecto. La infraestructura está
-definida en Terraform, pero no se ha aplicado ni desplegado todavía.
+desplegada en AWS: EventBridge Scheduler `ticketing-dev-expiration-schedule`
+invoca la Lambda `ticketing-dev-expiration-job` cada minuto; la evidencia de las
+pruebas de humo está en
+[`ai/infraestructure/implementation-notes.md`](./ai/infraestructure/implementation-notes.md).
 
 La documentación OpenAPI se publica automáticamente en `/docs`. La colección
 Bruno de autenticación está en [`bruno/auth`](./bruno/auth); las de reservas y
@@ -251,45 +261,63 @@ compras están en [`bruno/reservations`](./bruno/reservations) y
 [`bruno/purchases`](./bruno/purchases). Abre cada colección en Bruno y usa el
 entorno `Local` para apuntar a `http://localhost:8000`.
 
-## Despliegue en AWS con Terraform (definido, no aplicado)
+## Despliegue en AWS con Terraform (aplicado el 2026-12-23)
 
-La configuración Terraform está en [`infra/terraform`](./infra/terraform) y
-declara, sin módulos ni recursos fuera del alcance acordado:
+La configuración Terraform está en [`infra/terraform`](./infra/terraform) y se
+aplicó en AWS `us-east-2` con estado local no versionado
+(`infra/terraform/terraform.tfstate`, ignorado por git; sin backend S3):
 
-- **API:** API Gateway HTTP API con stage `$default`, ruta proxy `ANY /{proxy+}`
-  (cubre `/health`, `/docs` y `/v1/...`) e integración `AWS_PROXY` hacia la
-  Lambda `app.main.handler`.
-- **Job:** Lambda con handler
-  `app.infrastructure.jobs.release_expired_reservations.handler` y EventBridge
-  Scheduler `rate(1 minute)` con grupo `default`, destino Lambda sin `input`
-  personalizado y sin reintentos automáticos (`maximum_retry_attempts = 0`).
-- **IAM y logs:** roles de ejecución solo con permisos de logs sobre sus grupos
-  (`logs:CreateLogStream` y `logs:PutLogEvents`), retención configurable y
-  `AWS_LAMBDA_LOG_LEVEL=INFO`/`AWS_LAMBDA_LOG_FORMAT=Text`. El rol del Scheduler
-  solo puede invocar la Lambda del job. Los access logs de API Gateway usan un
-  formato JSON acotado sin cabeceras `Authorization` ni cuerpos.
+- **API:** API Gateway HTTP API `8qhebu1bl9` (stage `$default`, ruta proxy
+  `ANY /{proxy+}`) delante de la Lambda `ticketing-dev-api`
+  (`app.main.handler`, FastAPI + Mangum). URL pública:
+  `https://8qhebu1bl9.execute-api.us-east-2.amazonaws.com/`; salud:
+  `GET https://8qhebu1bl9.execute-api.us-east-2.amazonaws.com/health`.
+- **Job:** Lambda `ticketing-dev-expiration-job`
+  (`app.infrastructure.jobs.release_expired_reservations.handler`) invocada por
+  EventBridge Scheduler `ticketing-dev-expiration-schedule` (`ENABLED`,
+  `rate(1 minute)`, grupo `default`, sin `input` personalizado y
+  `maximum_retry_attempts = 0`).
+- **Red:** `network.tf` usa data sources de la VPC, subredes y SG `default`
+  existentes. Ambas Lambdas se ejecutan en `vpc-04010ecbf29862991` con las tres
+  subredes `default` y el SG `sg-0486d0f2f48f79e53`; los roles incluyen la
+  política inline de red necesaria para `vpc_config`. No se crean VPC, subredes,
+  NAT, SG ni RDS.
+- **RDS existente:** `database-1` (PostgreSQL `18.3`,
+  `database-1.c3a42e8ya280.us-east-2.rds.amazonaws.com:5432`, VPC y SG
+  `default`) quedó con `PubliclyAccessible = false`. Se creó la base `ticketing`
+  y el rol `ticketing_app`; Alembic quedó en `0004_expiration_index (head)` y se
+  precargó un catálogo mínimo de prueba fuera de Terraform. La exposición pública
+  temporal con regla TCP 5432 limitada a la IP actual `/32` se revirtió y la
+  regla se eliminó al terminar las migraciones/catálogo.
+- **IAM y logs:** roles de ejecución con permisos de logs sobre sus grupos y
+  política de red; el rol del Scheduler solo puede invocar la Lambda del job y su
+  trust policy usa `aws:SourceAccount` y `aws:SourceArn` del schedule group
+  `default` (EventBridge Scheduler rechaza el ARN del schedule individual).
+  Retención configurable y `AWS_LAMBDA_LOG_LEVEL=INFO`/`AWS_LAMBDA_LOG_FORMAT=Text`.
+  Los access logs de API Gateway usan JSON acotado sin cabeceras `Authorization`
+  ni cuerpos.
 - **Alarmas básicas:** errores, throttling y duración p95 de la Lambda API;
-  `5xx` y `429` de API Gateway (las 429 se derivan de los access logs con un
-  metric filter). Las alarmas publican en un tema SNS con suscripción de correo
-  opcional (`alarm_email`). Alarmas y reintentos automáticos del job quedan para
-  la siguiente iteración.
+  `5xx` y `429` de API Gateway (429 derivadas de access logs con metric filter).
+  Publican en el tema SNS con suscripción de correo `PendingConfirmation`; el
+  correo debe confirmarse para recibir avisos. Alarmas y reintentos automáticos
+  del job quedan para la siguiente iteración.
 - **Secretos y configuración:** `database_url` y `jwt_signing_key` son variables
-  Terraform `sensitive = true` que se pasan como variables de entorno de Lambda;
-  la Lambda del job solo recibe `DATABASE_URL`, nunca la clave JWT. Se pasan
-  como `TF_VAR_database_url`/`TF_VAR_jwt_signing_key` o desde el gestor de
-  secretos del CI, nunca versionadas; sus valores persisten en el estado y en
-  los planes, que deben protegerse. No se crean Secrets Manager, VPC, NAT, SQS ni
-  DLQ en esta iteración, ni `database.tf`: PostgreSQL administrado y su endpoint
-  TLS se eligen fuera de este Terraform.
-- **Pooling:** Terraform configura explícitamente
-  `DATABASE_POOL_SIZE=1`, `DATABASE_POOL_MAX_OVERFLOW=0`,
-  `DATABASE_POOL_TIMEOUT_SECONDS=10` y `DATABASE_POOL_RECYCLE_SECONDS=300` (por
-  defecto) en ambas Lambdas; son variables ajustables antes de producción.
+  Terraform `sensitive = true` pasadas como variables de entorno de Lambda; la
+  Lambda del job solo recibe `DATABASE_URL`, nunca la clave JWT. Se pasaron como
+  `TF_VAR_database_url`/`TF_VAR_jwt_signing_key` desde el proceso; `dev.tfvars`
+  no contiene secretos, está ignorado por git y `dev.tfplan` se eliminó tras el
+  `apply`. Los valores persisten en el estado local (no versionado), que debe
+  protegerse. No se usan Secrets Manager, SQS ni DLQ.
+- **Pooling:** Terraform configura explícitamente `DATABASE_POOL_SIZE=2`,
+  `DATABASE_POOL_MAX_OVERFLOW=0`, `DATABASE_POOL_TIMEOUT_SECONDS=10` y
+  `DATABASE_POOL_RECYCLE_SECONDS=300` en ambas Lambdas. El valor inicial `1`
+  provocó `QueuePool limit of size 1 overflow 0 reached` en rutas autenticadas
+  de reserva/compra porque la dependencia de autenticación mantiene una sesión
+  abierta mientras el caso de uso abre otra; se corrigió a `2` y se aplicó.
 - **Versiones:** Terraform `1.17.3` y provider `hashicorp/aws` `6.75.0` fijados
-  en `versions.tf` y `.terraform.lock.hcl`; runtime Lambda objetivo
-  `python3.15` (documentación AWS consultada) y arquitectura `x86_64` por
-  defecto. `backend.tf.example` muestra un backend S3 cifrado con bloqueo nativo
-  para cuando se cree el bucket por separado.
+  en `versions.tf` y `.terraform.lock.hcl`; Lambda `python3.15`, arquitectura
+  `x86_64`. `backend.tf.example` documenta un backend S3 cifrado con bloqueo
+  nativo para cuando se cree el bucket por separado.
 
 ### Construir el artefacto Lambda
 
@@ -304,44 +332,215 @@ ni incluir `.env`, tests, `.git`, `ai/` o secretos:
 El comando anterior produce `build/lambda.zip` (ignorado por git) con las
 dependencias binarias `cp315`/`manylinux` para `x86_64`; usa
 `--architecture arm64` si se elige esa arquitectura en Terraform. El paquete
-generado se validó localmente por contenido, tamaño y hash, pero no se ejecutó
-dentro de una Lambda AWS. El empaquetado de `.venv` de Windows no es compatible
-con Lambda.
+desplegado se reconstruyó con el código actual (`entries=1839`,
+`size_bytes=13320375`,
+`sha256=c424913c65d6279877429335413f170687f1d777eb6142258b8c653a7c8fb386`)
+y se ejecutó en AWS Lambda en la prueba técnica. El empaquetado de `.venv` de
+Windows no es compatible con Lambda.
 
-### Aplicar y verificar (pendiente de credenciales y decisiones)
+### Aplicar y verificar (ejecutado el 2026-12-23)
 
-Los comandos siguientes son el flujo previsto; `terraform init`, `fmt` y
-`validate` sí se ejecutaron localmente, pero `plan` y `apply` no se ejecutaron
-por falta de credenciales/cuenta AWS y de las decisiones pendientes (región,
-perfil/cuenta, proveedor PostgreSQL administrado con endpoint TLS, arquitectura
-y backend de estado). No hay recursos AWS creados ni URL publicada.
+Se ejecutó el siguiente flujo con credenciales AWS activas, estado local y los
+secretos pasados solo como variables de entorno del proceso:
 
 ```powershell
 Set-Location .\infra\terraform
-Copy-Item .\environments\dev.tfvars.example .\dev.tfvars
-# En la sesión/CI: autenticar AWS por SSO o rol temporal y definir
-# TF_VAR_database_url y TF_VAR_jwt_signing_key sin escribirlos en archivos.
-terraform init
-terraform fmt -check
+terraform fmt -check -recursive
 terraform validate
 terraform plan -var-file="dev.tfvars" -out="dev.tfplan"
 terraform apply "dev.tfplan"
+Remove-Item .\dev.tfplan
+terraform output -raw api_url
 ```
 
-Antes de dar por lista la API, aplicar las migraciones Alembic explícitamente
-desde el entorno local/CI autorizado con la misma `DATABASE_URL`:
+Resultados reales (detalle y correcciones en
+[`ai/infraestructure/implementation-notes.md`](./ai/infraestructure/implementation-notes.md)):
+
+- El plan inicial contenía `27 to add`; el primer `apply` creó 26 recursos y
+  falló al crear el schedule por la trust policy del rol. Tras corregir
+  `aws:SourceArn` a `schedule-group/default`, el segundo `apply` terminó con
+  `1 added, 1 changed` (schedule creado y rol actualizado). El estado local
+  gestiona 27 recursos y 5 data sources.
+- La corrección de pooling (`DATABASE_POOL_SIZE` de `1` a `2`) se aplicó después
+  con `0 added, 2 changed`. Un `terraform plan -detailed-exitcode` posterior
+  respondió `No changes` (código 0).
+- Las migraciones Alembic y el catálogo mínimo se aplicaron fuera de Terraform;
+  `alembic current` mostró `0004_expiration_index (head)`.
+- Se ejecutaron pruebas de humo reales contra la URL desplegada: `GET /health`,
+  signup/login, `GET /v1/users/me`, reserva con `Idempotency-Key` y reintento
+  idempotente, confirmación de compra y reintentos, conflicto `409
+  seat_unavailable` por asiento vendido, listado de compras y expiración de una
+  reserva `held` por el job sin afectar una compra `sold`. El detalle de cada
+  check está en la evidencia de implementación.
+- Las cinco alarmas de la prueba técnica estaban en estado `OK`; la suscripción
+  SNS de correo quedó en `PendingConfirmation`.
+- Al cerrar se verificó `PubliclyAccessible=false` y `available` en RDS, la
+  ausencia de la regla temporal TCP 5432 en el SG, y se borraron `dev.tfplan` y
+  los archivos temporales que contenían planes/salidas. La evidencia local y los
+  pendientes están en `ai/infraestructure/implementation-notes.md`.
+- Límites: no hay backend remoto de estado, dominio propio, WAF, Secrets
+  Manager, VPC/NAT dedicados, pruebas de carga representativas ni capacidad
+  medida. `GET /health` solo confirma que la aplicación arrancó; no es una
+  prueba de readiness ni de conectividad a PostgreSQL.
+
+`api_url` y `health_url` son outputs no sensibles. No compartir planes guardados
+(`*.tfplan`) ni el estado porque contienen los valores de entorno de las
+Lambdas.
+
+## Ver los recursos desplegados y volver a levantar todo
+
+Los recursos de la prueba técnica están creados en la **cuenta AWS
+`007773500731`** y la **región `us-east-2` (US East - Ohio)**. En esta máquina la
+CLI usa la sesión de `aws login` con el rol `AccountFullAccessRole`. Si la
+consola de AWS muestra otra cuenta o región, cambia arriba a la derecha a
+`007773500731` / `Ohio (us-east-2)`.
+
+### 1. Ver con AWS CLI los servicios que están arriba
+
+Primero confirma la cuenta y la región desde PowerShell:
 
 ```powershell
-.\.venv\Scripts\alembic.exe upgrade head
-.\.venv\Scripts\alembic.exe current
+aws sts get-caller-identity --output json
+aws configure get region
 ```
 
-`GET /health` solo confirma que la aplicación arrancó; no es una prueba de
-readiness ni de conectividad a PostgreSQL. `api_url` y `health_url` son outputs
-no sensibles. Revisar el plan y los costos antes de aprobar un `apply`; no
-compartir planes guardados (`*.tfplan`) ni el estado porque contienen los
-valores de entorno de las Lambdas. La evidencia local y los pendientes están en
-[`ai/infraestructure/implementation-notes.md`](./ai/infraestructure/implementation-notes.md).
+`Account` debe ser `007773500731` y la región `us-east-2` (si la sesión expiró,
+renuévala con `aws login`).
+
+Todos los recursos etiquetados por Terraform (`Project=ticketing`):
+
+```powershell
+aws resourcegroupstaggingapi get-resources --region us-east-2 `
+  --tag-filters "Key=Project,Values=ticketing" `
+  --query "ResourceTagMappingList[].ResourceARN" --output json
+```
+
+API Gateway, Lambdas, Scheduler, alarmas, logs, SNS, RDS e IAM:
+
+```powershell
+# API Gateway HTTP API y su URL pública
+aws apigatewayv2 get-apis --region us-east-2 `
+  --query "Items[].{Name:Name,Id:ApiId,Endpoint:ApiEndpoint}" --output table
+
+# Lambdas desplegadas y su configuración de VPC/SG
+aws lambda list-functions --region us-east-2 `
+  --query "Functions[?starts_with(FunctionName,'ticketing-dev')].[FunctionName,Runtime,LastModified]" --output table
+aws lambda get-function-configuration --function-name ticketing-dev-api --region us-east-2 `
+  --query "{Runtime:Runtime,VpcId:VpcConfig.VpcId,Subnets:VpcConfig.SubnetIds,SecurityGroups:VpcConfig.SecurityGroupIds}" --output json
+
+# Schedule del job de expiración
+aws scheduler get-schedule --name ticketing-dev-expiration-schedule --group-name default --region us-east-2 `
+  --query "{State:State,Schedule:ScheduleExpression,Target:Target.Arn}" --output json
+
+# Alarmas y estado
+aws cloudwatch describe-alarms --alarm-name-prefix ticketing-dev --region us-east-2 `
+  --query "MetricAlarms[].[AlarmName,StateValue]" --output table
+
+# Grupos de logs de Lambdas y de API Gateway
+aws logs describe-log-groups --region us-east-2 --log-group-name-prefix "/aws/lambda/ticketing-dev" `
+  --query "logGroups[].logGroupName" --output table
+aws logs describe-log-groups --region us-east-2 --log-group-name-prefix "/aws/apigateway/ticketing-dev" `
+  --query "logGroups[].logGroupName" --output table
+
+# Tema SNS de alarmas
+aws sns list-topics --region us-east-2 `
+  --query "Topics[?contains(TopicArn,'ticketing-dev')].TopicArn" --output table
+
+# RDS existente (no lo crea Terraform; debe verse privado)
+aws rds describe-db-instances --db-instance-identifier database-1 --region us-east-2 `
+  --query "DBInstances[0].{Status:DBInstanceStatus,Public:PubliclyAccessible,Endpoint:Endpoint.Address,Engine:EngineVersion}" --output table
+
+# Roles IAM de las Lambdas e Scheduler
+aws iam list-roles --query "Roles[?starts_with(RoleName,'ticketing-dev')].RoleName" --region us-east-2 --output json
+```
+
+Comprobar que la API responde y ver la actividad del job:
+
+```powershell
+(Invoke-WebRequest -Uri "https://8qhebu1bl9.execute-api.us-east-2.amazonaws.com/health" -UseBasicParsing).Content
+aws logs tail /aws/lambda/ticketing-dev-expiration-job --since 5m --region us-east-2 --format short
+```
+
+Desde Terraform también se puede revisar el estado local y los outputs (no
+sensibles):
+
+```powershell
+Set-Location .\infra\terraform
+terraform state list
+terraform output
+```
+
+### 2. Ejecutar Terraform y levantar todo
+
+Requisitos: AWS CLI autenticado en la cuenta `007773500731` (región
+`us-east-2`), Terraform `1.17.3` en el `PATH` y las dependencias instaladas en
+`.venv`. El estado es local (`infra/terraform/terraform.tfstate`, ignorado por
+git); no hay backend remoto.
+
+Desde la raíz del repositorio:
+
+```powershell
+# 1. Construir el paquete Linux de las Lambdas (genera build/lambda.zip)
+.\.venv\Scripts\python.exe scripts\build_lambda_package.py
+
+# 2. Entrar al módulo Terraform
+Set-Location .\infra\terraform
+
+# 3. Crear dev.tfvars solo si no existe (archivo local ignorado por git;
+#    ajusta aws_region = "us-east-2" y alarm_email)
+if (-not (Test-Path .\dev.tfvars)) {
+  Copy-Item .\environments\dev.tfvars.example .\dev.tfvars
+}
+
+# 4. Pasar los secretos solo como variables de entorno del proceso
+#    (no escribirlos en dev.tfvars ni en el repositorio).
+$env:TF_VAR_database_url = "postgresql+psycopg://ticketing_app:<password-codificado-para-URL>@database-1.c3a42e8ya280.us-east-2.rds.amazonaws.com:5432/ticketing?sslmode=require"
+$env:TF_VAR_jwt_signing_key = "<secreto-de-al-menos-32-caracteres>"
+
+# 5. Inicializar, validar, planificar y aplicar
+terraform init
+terraform fmt -check -recursive
+terraform validate
+terraform plan -var-file="dev.tfvars" -out="dev.tfplan"
+terraform apply "dev.tfplan"
+Remove-Item .\dev.tfplan
+
+# 6. Ver la URL y probar salud
+terraform output -raw api_url
+terraform output -raw health_url
+(Invoke-WebRequest -Uri (terraform output -raw health_url) -UseBasicParsing).Content
+
+# 7. Limpiar los secretos de la sesión de PowerShell
+Remove-Item Env:TF_VAR_database_url, Env:TF_VAR_jwt_signing_key
+```
+
+Notas importantes:
+
+- **Ya está desplegado:** con el estado local actual, `terraform plan` debe
+  responder `No changes`. `terraform apply` es idempotente y no duplica
+  recursos.
+- **Secretos:** `TF_VAR_database_url` y `TF_VAR_jwt_signing_key` deben tener los
+  mismos valores con los que se aplicó si quieres evitar cambios en las Lambdas;
+  si usas otros, Terraform actualizará las variables de entorno (y los JWT
+  emitidos con la clave anterior dejarán de ser válidos). El estado local
+  contiene esos valores con los que se desplegó (puedes consultarlos localmente
+  con `terraform state show aws_lambda_function.api`, sin pegarlos en archivos
+  ni compartirlos): no lo compartas ni lo subas a git.
+- **Levantar desde cero:** en una cuenta/estado vacío, el mismo `apply` crea los
+  27 recursos (API Gateway, Lambdas, Scheduler, IAM, logs, alarmas y SNS). No
+  crea RDS, VPC, subredes, NAT ni SG: usa los data sources `default` existentes.
+  Si quieres recrear todo en esta misma cuenta con el estado actual, primero
+  `terraform destroy` (no borra la RDS `database-1` ni sus datos) y después
+  repite el `apply`.
+- **Base de datos fuera de Terraform:** las migraciones Alembic y el catálogo
+  se aplican fuera de Terraform. La RDS está privada, así que para ejecutar
+  `alembic upgrade head` desde fuera de la VPC se necesita acceso autorizado
+  temporal (documentado en `ai/infraestructure/technical-test-plan.md`) o
+  ejecutarlo desde un host dentro de la VPC. La evidencia actual ya tiene
+  `0004_expiration_index (head)` y catálogo cargado.
+- **No versionar:** `dev.tfvars`, `terraform.tfstate`, `terraform.tfstate.backup`,
+  `.terraform/`, `*.tfplan` y `build/lambda.zip` están ignorados por git y no
+  deben subirse.
 
 ## Pruebas y límites actuales
 
@@ -366,19 +565,38 @@ confirmación/job y liberación/inserción del mismo asiento). Sin
 `POSTGRES_TEST_DATABASE_URL`, las pruebas de integración se omiten. No uses aquí
 una URL de desarrollo compartida ni de producción.
 
-Estado verificado en la última ejecución local: `82` pruebas pasan con Python
-`3.15.3` y PostgreSQL `18.7` local. La suite incluye las pruebas nuevas de
-configuración de pooling, `DOCS_ENABLED` y el límite de lotes de expiración. La
-configuración Terraform pasó `terraform fmt -check` y `terraform validate` con
-Terraform `1.17.3`/provider AWS `6.75.0`, y `build/lambda.zip` se construyó y
-verificó localmente; no se ejecutó `terraform plan`, `terraform apply` ni se
-desplegó en AWS. PostgreSQL 15+ es el mínimo documentado; no se ha validado la
-compatibilidad con la versión mínima. No se han ejecutado pruebas de carga
-representativas para el escenario de 200 000 compradores y 40 000 asientos, ni
-se ha desplegado la API en Lambda/API Gateway ni el job en EventBridge/Lambda.
-Terraform/AWS queda implementado en código y validado localmente, pero pendiente
-de aplicar. La precarga de catálogo, la política de retención de claves
-idempotentes y los pagos reales quedan fuera de este alcance.
+Estado verificado el 2026-12-23: la última ejecución local de la suite reportó
+`Ran 82 tests in 17.820s` con resultado `OK` usando Python `3.15.3`; la
+validación local previa con PostgreSQL `18.7` local cubrió las pruebas de
+integración (autenticación, carreras, idempotencia, compras y expiración). La
+configuración Terraform pasó `terraform fmt -check -recursive`, `terraform
+validate`, `plan` y `apply` en AWS `us-east-2` con Terraform `1.17.3`/provider
+AWS `6.75.0`: el estado local gestiona 27 recursos y 5 data sources, y un
+`terraform plan -detailed-exitcode` posterior respondió `No changes`. El
+paquete `build/lambda.zip` se desplegó en las Lambdas `python3.15`.
+
+Las migraciones Alembic quedaron en `0004_expiration_index (head)` y se ejecutaron
+pruebas de humo reales contra `https://8qhebu1bl9.execute-api.us-east-2.amazonaws.com/`:
+`GET /health` (`200`), signup/login y `GET /v1/users/me`, reserva con
+`Idempotency-Key` y reintento idempotente, confirmación de compra y reintentos,
+conflicto `409 seat_unavailable` por asiento vendido, listado de compras y
+expiración de una reserva `held` por el job sin afectar una compra `sold`. La
+evidencia detallada está en
+[`ai/infraestructure/implementation-notes.md`](./ai/infraestructure/implementation-notes.md).
+La exposición pública temporal de RDS y la regla SG TCP 5432 `/32` se
+revirtieron (`PubliclyAccessible=false`, regla eliminada). Las cinco alarmas
+estaban en estado `OK`; la suscripción SNS de correo quedó en
+`PendingConfirmation` y requiere confirmar el correo.
+
+PostgreSQL 15+ es el mínimo documentado; la instancia RDS usada es PostgreSQL
+`18.3`. No se han ejecutado pruebas de carga representativas para el escenario de
+200 000 compradores y 40 000 asientos, ni se ha medido capacidad o costo; el
+pool `2/0/10/300` es un valor inicial validado en humo. El estado de Terraform
+es local y no versionado (sin backend remoto), y quedan pendientes Secrets
+Manager, VPC/subredes privadas dedicadas, NAT/endpoints de VPC, dominio
+propio/WAF, alarmas y reintentos automáticos del job, y `verify-full` con CA. La
+gestión de catálogo, la política de retención de claves idempotentes y los pagos
+reales quedan fuera de este alcance.
 
 La arquitectura y sus decisiones globales están en
 [`docs/architecture.md`](./docs/architecture.md); el modelo de datos en
