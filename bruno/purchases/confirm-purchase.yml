@@ -24,11 +24,11 @@ http:
 runtime:
   variables:
     - name: accessToken
-      value: eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiI4NzliZGIzYy01MWUxLTRkZTEtOGYxMS1iZTM5NDA0NmQ1OGMiLCJpYXQiOjE3OTgwMzM4NDQsImV4cCI6MTc5ODAzNDc0NH0.5DXeK3v19ybSX5tvDK2rQO9B3i2gcfCtZau2DbVSCVo
+      value: eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiI3MDQ2ZmUyZi0yZTVkLTQzNmYtYjE0MS0yYWQ3N2Q5NTU2M2YiLCJpYXQiOjE3OTgwNjY1NzQsImV4cCI6MTc5ODEwMjU3NH0.9EHyoT3LorxWeWM8Ot2kVLV1QI-tBhy6QuuRAosKsmQ
     - name: reservationId
-      value: 1255d2ee-1eef-4351-aa14-15e50fadc1ac
+      value: 82b4fe33-cdf6-44ec-bad7-1a5719e1bc4e
     - name: baseUrl
-      value: http://localhost:8000
+      value: https://8qhebu1bl9.execute-api.us-east-2.amazonaws.com
   scripts:
     - type: after-response
       code: bru.setVar("purchaseId", res.body.data.id);

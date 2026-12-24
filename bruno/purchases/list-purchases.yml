@@ -13,9 +13,9 @@ http:
 runtime:
   variables:
     - name: baseUrl
-      value: http://localhost:8000
+      value: https://8qhebu1bl9.execute-api.us-east-2.amazonaws.com
     - name: accessToken
-      value: eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiI4NzliZGIzYy01MWUxLTRkZTEtOGYxMS1iZTM5NDA0NmQ1OGMiLCJpYXQiOjE3OTgwMzk2MDksImV4cCI6MTc5ODA0MDUwOX0.bbwpkh8b-o5sU2OElg9nxj9dFD8Lye2zmPv5DefOBpQ
+      value: eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiI3MDQ2ZmUyZi0yZTVkLTQzNmYtYjE0MS0yYWQ3N2Q5NTU2M2YiLCJpYXQiOjE3OTgwNjc4NzQsImV4cCI6MTc5ODEwMzg3NH0.hh5LkddprJL1LP_er60G26BObMhR4b0JBMhx2xur3SM
 
 settings:
   encodeUrl: true

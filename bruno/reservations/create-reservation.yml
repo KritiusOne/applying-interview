@@ -20,16 +20,16 @@ http:
       }
   auth:
     type: bearer
-    token: eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiI4NzliZGIzYy01MWUxLTRkZTEtOGYxMS1iZTM5NDA0NmQ1OGMiLCJpYXQiOjE3OTgwMzM4NDQsImV4cCI6MTc5ODAzNDc0NH0.5DXeK3v19ybSX5tvDK2rQO9B3i2gcfCtZau2DbVSCVo
+    token: eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiI3MDQ2ZmUyZi0yZTVkLTQzNmYtYjE0MS0yYWQ3N2Q5NTU2M2YiLCJpYXQiOjE3OTgwNjM4OTMsImV4cCI6MTc5ODA2NDc5M30.tZVavT1SnKM45WqbZU9My2xDD5IuugyFgVsfEmJlJ0g
 
 runtime:
   variables:
     - name: baseUrl
-      value: http://localhost:8000
+      value: https://8qhebu1bl9.execute-api.us-east-2.amazonaws.com
     - name: eventId
-      value: 30000000-0000-4000-8000-000000000001
+      value: 232eb01e-c18a-48ad-bb8f-32c04324e1bf
     - name: seatId
-      value: b0000000-0000-4000-8000-000000000006
+      value: 921a240d-0303-45c8-9e0a-8048eb865830
   scripts:
     - type: after-response
       code: bru.setVar("reservationId", res.body.data.id);
